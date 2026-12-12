@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+*.bak
+third_party/windivert/
+scripts/tmp/
+curl-proxied.exe
+curl-direct.exe
+curl-blocked.exe
+.DS_Store
+Thumbs.db

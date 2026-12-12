@@ -1,0 +1,28 @@
+[package]
+name = "pb-spike"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Milestone M0 go/no-go spike for WinDivert per-process TCP reflection"
+
+[[bin]]
+name = "pb-spike"
+path = "src/main.rs"
+
+[[bin]]
+name = "raw-http-test"
+path = "src/bin/raw-http-test.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dashmap.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+libloading.workspace = true
+windows.workspace = true
