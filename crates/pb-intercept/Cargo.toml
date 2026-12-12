@@ -1,0 +1,18 @@
+[package]
+name = "pb-intercept"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform interception layer: MockInterceptor, pure IPv4/IPv6 packet helpers, and Windows WinDivert backend"
+
+[dependencies]
+anyhow.workspace = true
+pb-core = { path = "../pb-core" }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+pb-proxy = { path = "../pb-proxy" }
+pb-relay = { path = "../pb-relay" }

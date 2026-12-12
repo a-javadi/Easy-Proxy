@@ -1,0 +1,20 @@
+[package]
+name = "pb-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Async SOCKS5 and HTTP CONNECT proxy clients, proxy URL parsing, health checks, and test mock proxies"
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+pb-core = { path = "../pb-core" }
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

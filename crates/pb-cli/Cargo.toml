@@ -1,0 +1,18 @@
+[package]
+name = "pb-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI for AppRoute: mock proxy servers, proxy testing, config validation, and relay benchmarks"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+pb-core = { path = "../pb-core" }
+pb-intercept = { path = "../pb-intercept" }
+pb-proxy = { path = "../pb-proxy" }
+pb-relay = { path = "../pb-relay" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

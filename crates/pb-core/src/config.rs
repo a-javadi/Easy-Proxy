@@ -1,0 +1,379 @@
+//! Versioned JSON configuration model and atomic disk persistence.
+//!
+//! Passwords are NEVER stored in `config.json`; only `credential_key` references
+//! into the OS credential store (Windows Credential Manager) are persisted.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use uuid::Uuid;
+
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read config file `{path}`: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to write config file `{path}`: {source}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse config JSON: {0}")]
+    Parse(#[from] serde_json::Error),
+    #[error("unsupported config version {found} (supported up to {CONFIG_VERSION})")]
+    UnsupportedVersion { found: u32 },
+    #[error("invalid CIDR in bypass_cidrs `{cidr}`: {reason}")]
+    InvalidCidr { cidr: String, reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Config {
+    pub version: u32,
+    #[serde(default)]
+    pub proxies: Vec<Proxy>,
+    #[serde(default)]
+    pub apps: Vec<AppEntry>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            proxies: Vec::new(),
+            apps: Vec::new(),
+            settings: Settings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyKind {
+    Socks5,
+    Http,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Proxy {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Key into Windows Credential Manager. NEVER store the plaintext password in `config.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_key: Option<String>,
+}
+
+impl Proxy {
+    /// Returns `true` if the proxy host points to loopback (e.g. local Xray/v2ray/Clash inbound).
+    pub fn is_local_loopback(&self) -> bool {
+        let h = self.host.trim().to_ascii_lowercase();
+        if h == "localhost" || h == "::1" || h == "[::1]" {
+            return true;
+        }
+        if let Ok(ip) = h.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+            return ip.is_loopback();
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AppEntry {
+    pub id: Uuid,
+    pub exe_path: String,
+    pub display_name: String,
+    #[serde(default = "default_true")]
+    pub include_children: bool,
+    #[serde(default)]
+    pub target: Target,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<(f32, f32)>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", content = "proxy_id", rename_all = "lowercase")]
+pub enum Target {
+    #[default]
+    Direct,
+    Block,
+    Proxy(Uuid),
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Ipv6Policy {
+    #[default]
+    Redirect,
+    Block,
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DomainMode {
+    #[default]
+    Auto,
+    IpOnly,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Settings {
+    #[serde(default)]
+    pub default_target: Target,
+    #[serde(default)]
+    pub proxy_lan: bool,
+    #[serde(default)]
+    pub bypass_cidrs: Vec<String>,
+    #[serde(default = "default_true")]
+    pub block_quic_for_proxied: bool,
+    #[serde(default)]
+    pub ipv6_policy_for_proxied: Ipv6Policy,
+    #[serde(default)]
+    pub domain_mode: DomainMode,
+    #[serde(default = "default_sniff_timeout_ms")]
+    pub sniff_timeout_ms: u32,
+    #[serde(default = "default_sniff_skip_ports")]
+    pub sniff_skip_ports: Vec<u16>,
+    #[serde(default = "default_true")]
+    pub fail_closed: bool,
+    #[serde(default)]
+    pub start_engine_on_launch: bool,
+    #[serde(default)]
+    pub autostart_with_windows: bool,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_test_url")]
+    pub test_url: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            default_target: Target::Direct,
+            proxy_lan: false,
+            bypass_cidrs: Vec::new(),
+            block_quic_for_proxied: true,
+            ipv6_policy_for_proxied: Ipv6Policy::Redirect,
+            domain_mode: DomainMode::Auto,
+            sniff_timeout_ms: default_sniff_timeout_ms(),
+            sniff_skip_ports: default_sniff_skip_ports(),
+            fail_closed: true,
+            start_engine_on_launch: false,
+            autostart_with_windows: false,
+            language: default_language(),
+            theme: default_theme(),
+            test_url: default_test_url(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_sniff_timeout_ms() -> u32 {
+    200
+}
+
+fn default_sniff_skip_ports() -> Vec<u16> {
+    vec![21, 22, 23, 25, 110, 143, 587, 3306]
+}
+
+fn default_language() -> String {
+    "system".to_string()
+}
+
+fn default_theme() -> String {
+    "system".to_string()
+}
+
+fn default_test_url() -> String {
+    "http://cp.cloudflare.com/generate_204".to_string()
+}
+
+impl Config {
+    /// Returns the default OS-appropriate path (`%APPDATA%\AppRoute\config.json` on Windows).
+    pub fn default_path() -> Option<PathBuf> {
+        ProjectDirs::from("", "", "AppRoute").map(|d| d.config_dir().join("config.json"))
+    }
+
+    /// Validates version and CIDR syntax.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.version == 0 || self.version > CONFIG_VERSION {
+            return Err(ConfigError::UnsupportedVersion {
+                found: self.version,
+            });
+        }
+        for cidr in &self.settings.bypass_cidrs {
+            cidr.parse::<ipnet::IpNet>()
+                .map_err(|e| ConfigError::InvalidCidr {
+                    cidr: cidr.clone(),
+                    reason: e.to_string(),
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Loads and validates `Config` from disk.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let raw = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let cfg: Self = serde_json::from_str(&raw)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Atomically saves `Config` via a temp file + rename, keeping a `.bak` backup of the previous file.
+    pub fn save_atomic(&self, path: &Path) -> Result<(), ConfigError> {
+        self.validate()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        let json = serde_json::to_string_pretty(self)?;
+        let tmp_path = path.with_extension("json.tmp");
+        let bak_path = path.with_extension("json.bak");
+
+        fs::write(&tmp_path, json.as_bytes()).map_err(|source| ConfigError::Write {
+            path: tmp_path.clone(),
+            source,
+        })?;
+
+        if path.exists() {
+            let _ = fs::copy(path, &bak_path);
+        }
+
+        // On Windows `fs::rename` fails if the destination exists unless removed first or replaced.
+        #[cfg(windows)]
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+
+        fs::rename(&tmp_path, path).map_err(|source| ConfigError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Ok(())
+    }
+
+    /// Produces a sanitized copy suitable for export (strips credential manager keys).
+    pub fn sanitized_for_export(&self) -> Self {
+        let mut copy = self.clone();
+        for p in &mut copy.proxies {
+            p.credential_key = None;
+        }
+        copy
+    }
+}
+
+/// Normalizes an executable path for case-insensitive matching:
+/// removes `\\?\` prefix, converts `/` to `\`, and lowercases ASCII characters.
+pub fn normalize_exe_path(path: &str) -> String {
+    let trimmed = path.trim();
+    let without_prefix = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    without_prefix.replace('/', "\\").to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_roundtrip_and_atomic_save() {
+        let dir = std::env::temp_dir().join(format!("approute_cfg_test_{}", Uuid::new_v4()));
+        let path = dir.join("config.json");
+
+        let proxy_id = Uuid::new_v4();
+        let mut cfg = Config::default();
+        cfg.proxies.push(Proxy {
+            id: proxy_id,
+            name: "Local v2ray".into(),
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 10808,
+            username: Some("alice".into()),
+            credential_key: Some("approute:proxy:1".into()),
+        });
+        cfg.apps.push(AppEntry {
+            id: Uuid::new_v4(),
+            exe_path: r"C:\Apps\Antigravity.exe".into(),
+            display_name: "Antigravity".into(),
+            include_children: true,
+            target: Target::Proxy(proxy_id),
+            canvas: Some((100.0, 200.0)),
+        });
+
+        cfg.save_atomic(&path).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(cfg, loaded);
+
+        // Second save creates .bak
+        cfg.settings.proxy_lan = true;
+        cfg.save_atomic(&path).unwrap();
+        assert!(path.with_extension("json.bak").exists());
+
+        // Export strips credential keys
+        let exported = cfg.sanitized_for_export();
+        assert!(exported.proxies[0].credential_key.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_invalid_cidr_and_future_version() {
+        let mut cfg = Config::default();
+        cfg.settings.bypass_cidrs.push("not-a-cidr".into());
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::InvalidCidr { .. })
+        ));
+
+        let cfg2 = Config {
+            version: 999,
+            ..Default::default()
+        };
+        assert!(matches!(
+            cfg2.validate(),
+            Err(ConfigError::UnsupportedVersion { found: 999 })
+        ));
+    }
+
+    #[test]
+    fn loopback_proxy_detection() {
+        let mk = |host: &str| Proxy {
+            id: Uuid::new_v4(),
+            name: "p".into(),
+            kind: ProxyKind::Socks5,
+            host: host.into(),
+            port: 1080,
+            username: None,
+            credential_key: None,
+        };
+        assert!(mk("127.0.0.1").is_local_loopback());
+        assert!(mk("localhost").is_local_loopback());
+        assert!(mk("::1").is_local_loopback());
+        assert!(!mk("192.168.1.5").is_local_loopback());
+        assert!(!mk("proxy.example.com").is_local_loopback());
+    }
+}

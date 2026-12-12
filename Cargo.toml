@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/pb-core",
+    "crates/pb-proxy",
+    "crates/pb-relay",
+    "crates/pb-intercept",
+    "crates/pb-cli",
     "crates/pb-spike",
 ]
 
@@ -11,14 +16,24 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 anyhow = "1"
+arc-swap = "1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 dashmap = "6"
+directories = "6"
+ipnet = "2"
 libloading = "0.8"
+proptest = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 socket2 = "0.5"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",

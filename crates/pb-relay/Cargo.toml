@@ -1,0 +1,22 @@
+[package]
+name = "pb-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Async TCP relay listener, read-only TLS SNI / HTTP Host domain sniffing, and Engine orchestrator"
+
+[dependencies]
+anyhow.workspace = true
+arc-swap.workspace = true
+chrono.workspace = true
+dashmap.workspace = true
+pb-core = { path = "../pb-core" }
+pb-proxy = { path = "../pb-proxy" }
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
