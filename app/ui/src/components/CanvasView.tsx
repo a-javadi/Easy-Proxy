@@ -23,7 +23,6 @@ import {
   AppWindow,
   ArrowRight,
   Ban,
-  CheckCircle2,
   GitFork,
   Globe,
   LayoutGrid,
@@ -33,12 +32,12 @@ import {
   Search,
   Server,
   Trash2,
-  WifiOff,
   Zap,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
 import type { AppEntry, Proxy, ProxyHealth, Target } from '../types';
+import { ProxyHealthBadge } from './ProxyHealthBadge';
 
 const TARGET_DIRECT_NODE_ID = 'target:direct';
 const TARGET_BLOCK_NODE_ID = 'target:block';
@@ -70,6 +69,7 @@ interface AppNodeData extends Record<string, unknown> {
   app: AppEntry;
   icon: string | null | undefined;
   loopGuarded: boolean;
+  highlighted: boolean;
   uiDir: 'rtl' | 'ltr';
   onToggleChildren: (appId: string, next: boolean) => void;
   onRemove: (appId: string) => void;
@@ -99,12 +99,16 @@ type RouteNode = AppFlowNode | ProxyFlowNode | SpecialFlowNode;
 
 function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
   const { t } = useTranslation();
-  const { app, icon, loopGuarded, uiDir, onToggleChildren, onRemove } = data;
+  const { app, icon, loopGuarded, highlighted, uiDir, onToggleChildren, onRemove } = data;
 
   return (
     <div
       dir={uiDir}
-      className="group relative w-[256px] rounded-2xl border border-slate-200 bg-white px-3.5 py-3 shadow-sm transition hover:border-blue-300 hover:shadow-md dark:border-slate-700/80 dark:bg-slate-900 dark:hover:border-blue-700"
+      className={`group relative w-[256px] rounded-2xl border bg-white px-3.5 py-3 transition dark:bg-slate-900 ${
+        highlighted
+          ? 'border-blue-500 shadow-lg shadow-blue-500/20 ring-2 ring-blue-500/80 ring-offset-2 ring-offset-slate-50 dark:border-blue-400 dark:ring-blue-400 dark:ring-offset-slate-950'
+          : 'border-slate-200 shadow-sm hover:border-blue-300 hover:shadow-md dark:border-slate-700/80 dark:hover:border-blue-700'
+      }`}
     >
       <div className="flex items-start gap-2.5">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-slate-100 ring-1 ring-slate-200/80 dark:bg-slate-800 dark:ring-slate-700">
@@ -169,7 +173,7 @@ function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
             className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-900"
           >
             <AlertTriangle className="h-3 w-3" />
-            <span>Loop Guard</span>
+            <span>{t('canvas.loopGuardBadge')}</span>
           </span>
         )}
       </div>
@@ -186,49 +190,6 @@ function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
 function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
   const { t } = useTranslation();
   const { proxy, health, testing, connectedCount, uiDir, onTest, onEdit, onDelete } = data;
-
-  const healthBadge = (() => {
-    if (testing) {
-      return (
-        <span className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          <span>{t('actions.testing')}</span>
-        </span>
-      );
-    }
-    if (!health || health.state === 'unknown') {
-      return (
-        <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-          <span className="h-2 w-2 rounded-full bg-slate-300 dark:bg-slate-600" />
-          <span>{t('health.unknown')}</span>
-        </span>
-      );
-    }
-    if (health.ok) {
-      const degraded = health.state === 'degraded';
-      return (
-        <span
-          className={`inline-flex items-center gap-1 text-[11px] font-medium ${
-            degraded
-              ? 'text-amber-600 dark:text-amber-400'
-              : 'text-emerald-600 dark:text-emerald-400'
-          }`}
-        >
-          <CheckCircle2 className="h-3 w-3" />
-          <span>{t('health.ok', { ms: health.latency_ms ?? 0 })}</span>
-        </span>
-      );
-    }
-    return (
-      <span
-        title={health.error ?? undefined}
-        className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400"
-      >
-        <WifiOff className="h-3 w-3" />
-        <span>{t('health.down')}</span>
-      </span>
-    );
-  })();
 
   return (
     <div
@@ -295,7 +256,7 @@ function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
       </div>
 
       <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2 dark:border-slate-800">
-        {healthBadge}
+        <ProxyHealthBadge health={health} testing={testing} />
         <button
           type="button"
           disabled={testing}
@@ -384,20 +345,24 @@ function CanvasInner({
 }: CanvasInnerProps) {
   const { t, i18n } = useTranslation();
   const uiDir: 'rtl' | 'ltr' = i18n.language === 'fa' ? 'rtl' : 'ltr';
-  const { fitView } = useReactFlow();
+  const { fitView, getNode, setCenter, getZoom } = useReactFlow();
 
   const config = useAppStore((s) => s.config);
   const status = useAppStore((s) => s.status);
   const iconCache = useAppStore((s) => s.iconCache);
   const proxyHealth = useAppStore((s) => s.proxyHealth);
   const testingProxyIds = useAppStore((s) => s.testingProxyIds);
+  const testingAllProxies = useAppStore((s) => s.testingAllProxies);
   const loopGuardExes = useAppStore((s) => s.loopGuardExes);
   const activeAppTimestamps = useAppStore((s) => s.activeAppTimestamps);
+  const highlightedAppId = useAppStore((s) => s.highlightedAppId);
+  const highlightApp = useAppStore((s) => s.highlightApp);
   const setAppTarget = useAppStore((s) => s.setAppTarget);
   const setAppChildren = useAppStore((s) => s.setAppChildren);
   const setAppPositions = useAppStore((s) => s.setAppPositions);
   const removeApp = useAppStore((s) => s.removeApp);
   const testProxy = useAppStore((s) => s.testProxy);
+  const testAllProxies = useAppStore((s) => s.testAllProxies);
 
   const [search, setSearch] = useState('');
   const [nodes, setNodes, onNodesChange] = useNodesState<RouteNode>([]);
@@ -457,6 +422,7 @@ function CanvasInner({
           app,
           icon: iconCache[key],
           loopGuarded: Boolean(loopGuardExes[key]),
+          highlighted: highlightedAppId === app.id,
           uiDir,
           onToggleChildren: handleToggleChildren,
           onRemove: handleRemoveApp,
@@ -567,6 +533,7 @@ function CanvasInner({
     testingProxyIds,
     loopGuardExes,
     activeAppTimestamps,
+    highlightedAppId,
     status.state,
     uiDir,
     handleToggleChildren,
@@ -578,6 +545,32 @@ function CanvasInner({
     setEdges,
     fitView,
   ]);
+
+  // Pan and center canvas on the highlighted app node when clicked in ConnectionsDrawer.
+  useEffect(() => {
+    if (!highlightedAppId || !config) return;
+    const appIdx = config.apps.findIndex((a) => a.id === highlightedAppId);
+    if (appIdx < 0) return;
+
+    const isVisible = filteredApps.some((a) => a.id === highlightedAppId);
+    if (!isVisible) {
+      setSearch('');
+    }
+
+    const app = config.apps[appIdx];
+    const nodeId = appNodeId(highlightedAppId);
+    const frameId = window.requestAnimationFrame(() => {
+      const flowNode = getNode(nodeId);
+      const x = flowNode ? flowNode.position.x : app.canvas ? app.canvas[0] : 40;
+      const y = flowNode ? flowNode.position.y : app.canvas ? app.canvas[1] : 40 + appIdx * 116;
+      const width = flowNode?.measured?.width ?? 256;
+      const height = flowNode?.measured?.height ?? 96;
+      const targetZoom = Math.min(Math.max(getZoom(), 0.85), 1.15);
+      void setCenter(x + width / 2, y + height / 2, { zoom: targetZoom, duration: 350 });
+    });
+
+    return () => window.cancelAnimationFrame(frameId);
+  }, [highlightedAppId, config, filteredApps, getNode, getZoom, setCenter]);
 
   const handleConnect = useCallback(
     (conn: Connection) => {
@@ -675,6 +668,19 @@ function CanvasInner({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            disabled={testingAllProxies || (config?.proxies.length ?? 0) === 0}
+            onClick={() => void testAllProxies()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            {testingAllProxies ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+            ) : (
+              <Zap className="h-3.5 w-3.5" />
+            )}
+            <span>{testingAllProxies ? t('actions.testingAll') : t('actions.testAll')}</span>
+          </button>
+          <button
+            type="button"
             onClick={handleAutoLayout}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
           >
@@ -703,6 +709,12 @@ function CanvasInner({
           onConnect={handleConnect}
           onEdgesDelete={handleEdgesDelete}
           onNodeDragStop={handleNodeDragStop}
+          onPaneClick={() => {
+            if (highlightedAppId) highlightApp(null);
+          }}
+          onNodeClick={() => {
+            if (highlightedAppId) highlightApp(null);
+          }}
           deleteKeyCode={['Backspace', 'Delete']}
           minZoom={0.45}
           maxZoom={1.5}

@@ -136,7 +136,7 @@ export function TopBar({ onOpenSettings, onRequestStop }: TopBarProps) {
         <div
           className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-950"
           role="tablist"
-          aria-label="View mode"
+          aria-label={t('actions.viewMode')}
         >
           <button
             type="button"

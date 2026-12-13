@@ -42,6 +42,8 @@ const DEFAULT_PREVIEW_CONFIG: Config = {
     fail_closed: true,
     start_engine_on_launch: false,
     autostart_with_windows: false,
+    minimize_to_tray: true,
+    health_check_interval_secs: 60,
     language: 'system',
     theme: 'system',
     test_url: 'http://cp.cloudflare.com/generate_204',
@@ -57,6 +59,9 @@ export const api = {
         elevated: false,
         config_path: 'preview://config.json',
         recovery_notice: null,
+        logs_dir: 'preview://logs',
+        autostart_enabled: false,
+        proxy_health: {},
       };
     }
     return invoke<BootstrapInfo>('get_bootstrap');
@@ -145,7 +150,61 @@ export const api = {
   },
 
   async restartAsAdmin(): Promise<void> {
+    if (!isTauriRuntime()) return;
     return invoke<void>('restart_as_admin');
+  },
+
+  async getProxyHealthMap(): Promise<Record<string, ProxyHealth>> {
+    if (!isTauriRuntime()) return {};
+    return invoke<Record<string, ProxyHealth>>('get_proxy_health_map');
+  },
+
+  async testAllProxies(): Promise<Record<string, ProxyHealth>> {
+    if (!isTauriRuntime()) return {};
+    return invoke<Record<string, ProxyHealth>>('test_all_proxies');
+  },
+
+  async getAutostartEnabled(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>('get_autostart_enabled');
+  },
+
+  async setAutostartEnabled(enabled: boolean): Promise<Config> {
+    if (!isTauriRuntime()) {
+      return {
+        ...DEFAULT_PREVIEW_CONFIG,
+        settings: {
+          ...DEFAULT_PREVIEW_CONFIG.settings,
+          autostart_with_windows: enabled,
+        },
+      };
+    }
+    return invoke<Config>('set_autostart_enabled', { enabled });
+  },
+
+  async openLogsFolder(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('open_logs_folder');
+  },
+
+  async getLogsDir(): Promise<string> {
+    if (!isTauriRuntime()) return 'preview://logs';
+    return invoke<string>('get_logs_dir');
+  },
+
+  async exportConfigDialog(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>('export_config_dialog');
+  },
+
+  async importConfigDialog(): Promise<Config | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<Config | null>('import_config_dialog');
+  },
+
+  async ensureFirewallRule(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('ensure_firewall_rule');
   },
 
   async subscribeEvents(handlers: {

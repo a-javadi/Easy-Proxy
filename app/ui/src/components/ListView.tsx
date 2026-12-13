@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, AppWindow, Plus, Search, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, AppWindow, Loader2, Plus, Search, Trash2, Zap } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
 import type { Proxy, Target } from '../types';
+import { ProxyHealthBadge } from './ProxyHealthBadge';
 
 interface ListViewProps {
   onOpenAddApps: () => void;
@@ -34,11 +35,18 @@ export function ListView({
   const iconCache = useAppStore((s) => s.iconCache);
   const loopGuardExes = useAppStore((s) => s.loopGuardExes);
   const proxyHealth = useAppStore((s) => s.proxyHealth);
+  const testingProxyIds = useAppStore((s) => s.testingProxyIds);
+  const testingAllProxies = useAppStore((s) => s.testingAllProxies);
+  const highlightedAppId = useAppStore((s) => s.highlightedAppId);
+  const highlightApp = useAppStore((s) => s.highlightApp);
   const setAppTarget = useAppStore((s) => s.setAppTarget);
   const setAppChildren = useAppStore((s) => s.setAppChildren);
   const removeApp = useAppStore((s) => s.removeApp);
+  const testProxy = useAppStore((s) => s.testProxy);
+  const testAllProxies = useAppStore((s) => s.testAllProxies);
 
   const [search, setSearch] = useState('');
+  const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
 
   const filteredApps = useMemo(() => {
     const apps = config?.apps ?? [];
@@ -50,10 +58,33 @@ export function ListView({
     );
   }, [config?.apps, search]);
 
+  useEffect(() => {
+    if (!highlightedAppId || !config) return;
+    const exists = config.apps.some((a) => a.id === highlightedAppId);
+    if (!exists) return;
+
+    const isVisible = filteredApps.some((a) => a.id === highlightedAppId);
+    if (!isVisible) {
+      setSearch('');
+    }
+
+    const frameId = window.requestAnimationFrame(() => {
+      const row = rowRefs.current.get(highlightedAppId);
+      row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+
+    return () => window.cancelAnimationFrame(frameId);
+  }, [highlightedAppId, config, filteredApps]);
+
   const proxies = config?.proxies ?? [];
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
+    <div
+      className="flex flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950"
+      onClick={() => {
+        if (highlightedAppId) highlightApp(null);
+      }}
+    >
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2">
@@ -77,14 +108,30 @@ export function ListView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenAddProxy}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>{t('actions.addProxy')}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={testingAllProxies || proxies.length === 0}
+            onClick={() => void testAllProxies()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            {testingAllProxies ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+            ) : (
+              <Zap className="h-3.5 w-3.5" />
+            )}
+            <span>{testingAllProxies ? t('actions.testingAll') : t('actions.testAll')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAddProxy}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('actions.addProxy')}</span>
+          </button>
+        </div>
       </div>
 
       {/* Main scrollable content */}
@@ -111,11 +158,23 @@ export function ListView({
                     const key = getNormalizedExeKey(app.exe_path);
                     const icon = iconCache[key];
                     const loopGuarded = Boolean(loopGuardExes[key]);
+                    const isHighlighted = highlightedAppId === app.id;
 
                     return (
                       <tr
                         key={app.id}
-                        className="transition hover:bg-slate-50/60 dark:hover:bg-slate-800/40"
+                        ref={(el) => {
+                          if (el) {
+                            rowRefs.current.set(app.id, el);
+                          } else {
+                            rowRefs.current.delete(app.id);
+                          }
+                        }}
+                        className={`transition ${
+                          isHighlighted
+                            ? 'bg-blue-50/90 ring-2 ring-inset ring-blue-500 dark:bg-blue-950/50 dark:ring-blue-400'
+                            : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/40'
+                        }`}
                       >
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-3">
@@ -135,7 +194,7 @@ export function ListView({
                                     className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300"
                                   >
                                     <AlertTriangle className="h-3 w-3" />
-                                    <span>Loop Guard</span>
+                                    <span>{t('canvas.loopGuardBadge')}</span>
                                   </span>
                                 )}
                               </div>
@@ -162,7 +221,12 @@ export function ListView({
                             <option value="block">{t('list.targetBlock')}</option>
                             {proxies.map((p) => {
                               const h = proxyHealth[p.id];
-                              const suffix = h?.ok && h.latency_ms !== null ? ` (${h.latency_ms}ms)` : '';
+                              const suffix =
+                                h?.ok && h.latency_ms !== null
+                                  ? ` (${h.latency_ms}ms)`
+                                  : h && !h.ok && h.state === 'down'
+                                    ? ` (${t('health.down')})`
+                                    : '';
                               return (
                                 <option key={p.id} value={`proxy:${p.id}`}>
                                   {p.name} — {p.kind.toUpperCase()} {p.host}:{p.port}
@@ -204,41 +268,62 @@ export function ListView({
           {/* Configured Proxies summary strip in List View */}
           {proxies.length > 0 && (
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                {t('canvas.proxiesColumn')} ({proxies.length})
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  {t('canvas.proxiesColumn')} ({proxies.length})
+                </div>
               </div>
-              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                {proxies.map((proxy) => (
-                  <div
-                    key={proxy.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        {proxy.name}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {proxies.map((proxy) => {
+                  const health = proxyHealth[proxy.id];
+                  const testing = Boolean(testingProxyIds[proxy.id]);
+                  return (
+                    <div
+                      key={proxy.id}
+                      className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {proxy.name}
+                          </div>
+                          <div dir="ltr" className="truncate font-mono text-[11px] text-slate-500">
+                            {proxy.kind.toUpperCase()} · {proxy.host}:{proxy.port}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onEditProxy(proxy)}
+                            className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            {t('actions.edit')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteProxy(proxy)}
+                            className="rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
+                          >
+                            {t('actions.delete')}
+                          </button>
+                        </div>
                       </div>
-                      <div dir="ltr" className="truncate font-mono text-[11px] text-slate-500">
-                        {proxy.kind.toUpperCase()} {proxy.host}:{proxy.port}
+
+                      <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2 dark:border-slate-800">
+                        <ProxyHealthBadge health={health} testing={testing} />
+                        <button
+                          type="button"
+                          disabled={testing}
+                          onClick={() => void testProxy(proxy.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        >
+                          <Zap className="h-3 w-3" />
+                          <span>{t('actions.test')}</span>
+                        </button>
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onEditProxy(proxy)}
-                        className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800"
-                      >
-                        {t('actions.edit')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteProxy(proxy)}
-                        className="rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
-                      >
-                        {t('actions.delete')}
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
