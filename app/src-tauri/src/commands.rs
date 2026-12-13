@@ -3,12 +3,14 @@
 //! Every handler validates webview inputs strictly, never logs secrets, and delegates
 //! business logic to `pb-core`, `pb-proxy`, `pb-procinfo`, and `pb-relay::Engine`.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use pb_core::{
-    normalize_exe_path, AppEntry, Config, EngineStatus, Proxy, ProxyHealth, ProxyKind, Target,
+    normalize_exe_path, AppEntry, Config, ConfigError, EngineStatus, Proxy, ProxyHealth, ProxyKind,
+    Target,
 };
 use pb_procinfo::{
     extract_exe_icon_data_url, is_elevated, list_grouped_processes, resolve_exe_display_name,
@@ -74,6 +76,9 @@ pub struct BootstrapInfo {
     pub elevated: bool,
     pub config_path: String,
     pub recovery_notice: Option<String>,
+    pub logs_dir: String,
+    pub autostart_enabled: bool,
+    pub proxy_health: HashMap<Uuid, ProxyHealth>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -162,14 +167,20 @@ fn validate_exe_path(exe_path: &str) -> Result<String, CommandError> {
 }
 
 #[tauri::command]
-pub fn get_bootstrap(state: State<'_, Arc<AppState>>) -> BootstrapInfo {
-    BootstrapInfo {
+pub async fn get_bootstrap(state: State<'_, Arc<AppState>>) -> Result<BootstrapInfo, CommandError> {
+    let autostart_enabled = tokio::task::spawn_blocking(crate::autostart::is_enabled)
+        .await
+        .unwrap_or(false);
+    Ok(BootstrapInfo {
         config: (*state.engine.current_config()).clone(),
         status: state.engine.status(),
         elevated: is_elevated(),
         config_path: state.config_path.display().to_string(),
         recovery_notice: state.recovery_notice.clone(),
-    }
+        logs_dir: crate::logging::resolve_logs_dir().display().to_string(),
+        autostart_enabled,
+        proxy_health: state.proxy_health_map(),
+    })
 }
 
 #[tauri::command]
@@ -362,7 +373,19 @@ pub async fn test_proxy(
     state: State<'_, Arc<AppState>>,
     id: Uuid,
 ) -> Result<ProxyHealth, CommandError> {
-    Ok(state.engine.test_proxy(id).await)
+    Ok(state.test_proxy(id).await)
+}
+
+#[tauri::command]
+pub fn get_proxy_health_map(state: State<'_, Arc<AppState>>) -> HashMap<Uuid, ProxyHealth> {
+    state.proxy_health_map()
+}
+
+#[tauri::command]
+pub async fn test_all_proxies(
+    state: State<'_, Arc<AppState>>,
+) -> Result<HashMap<Uuid, ProxyHealth>, CommandError> {
+    Ok(Arc::clone(&state).test_all_proxies().await)
 }
 
 #[tauri::command]
@@ -562,6 +585,212 @@ pub fn restart_as_admin(app: tauri::AppHandle) -> Result<(), CommandError> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn get_logs_dir() -> String {
+    crate::logging::resolve_logs_dir().display().to_string()
+}
+
+#[tauri::command]
+pub async fn open_logs_folder() -> Result<(), CommandError> {
+    tokio::task::spawn_blocking(open_logs_folder_impl)
+        .await
+        .map_err(|e| CommandError::new("OPEN_LOGS_FAILED", e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn get_autostart_enabled() -> bool {
+    tokio::task::spawn_blocking(crate::autostart::is_enabled)
+        .await
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+pub async fn set_autostart_enabled(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<Config, CommandError> {
+    tokio::task::spawn_blocking(move || crate::autostart::set_enabled(enabled))
+        .await
+        .map_err(|e| CommandError::new("AUTOSTART_FAILED", e.to_string()))??;
+
+    let cfg = state.update_config(|c| {
+        c.settings.autostart_with_windows = enabled;
+        Ok(())
+    })?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn export_config_dialog(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, CommandError> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("AppRoute Config", &["json"])
+        .set_file_name("approute-config.json")
+        .save_file(move |file_path| {
+            let resolved = file_path.and_then(|fp| fp.into_path().ok());
+            let _ = tx.send(resolved);
+        });
+    let Some(path) = rx
+        .await
+        .map_err(|e| CommandError::new("DIALOG_CANCELLED", e.to_string()))?
+    else {
+        return Ok(false);
+    };
+
+    let sanitized = state.engine.current_config().export_sanitized();
+    let json = serde_json::to_string_pretty(&sanitized)
+        .map_err(|e| CommandError::new("CONFIG_EXPORT_FAILED", e.to_string()))?;
+
+    tokio::task::spawn_blocking(move || {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, json.as_bytes())
+    })
+    .await
+    .map_err(|e| CommandError::new("CONFIG_EXPORT_FAILED", e.to_string()))?
+    .map_err(|e| CommandError::new("CONFIG_EXPORT_FAILED", e.to_string()))?;
+
+    info!("exported sanitized configuration");
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn import_config_dialog(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<Config>, CommandError> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("AppRoute Config", &["json"])
+        .pick_file(move |file_path| {
+            let resolved = file_path.and_then(|fp| fp.into_path().ok());
+            let _ = tx.send(resolved);
+        });
+    let Some(path) = rx
+        .await
+        .map_err(|e| CommandError::new("DIALOG_CANCELLED", e.to_string()))?
+    else {
+        return Ok(None);
+    };
+
+    let mut loaded = tokio::task::spawn_blocking(move || Config::load(&path))
+        .await
+        .map_err(|e| CommandError::new("CONFIG_IMPORT_FAILED", e.to_string()))?
+        .map_err(map_config_error)?;
+
+    loaded.strip_credential_keys();
+    let saved = state.replace_config(loaded).map_err(CommandError::from)?;
+    info!(
+        apps = saved.apps.len(),
+        proxies = saved.proxies.len(),
+        "imported configuration"
+    );
+    Ok(Some(saved))
+}
+
+#[tauri::command]
+pub async fn ensure_firewall_rule() -> Result<(), CommandError> {
+    tokio::task::spawn_blocking(ensure_firewall_rule_impl)
+        .await
+        .map_err(|e| CommandError::new("FIREWALL_RULE_FAILED", e.to_string()))?
+}
+
+fn map_config_error(err: ConfigError) -> CommandError {
+    match &err {
+        ConfigError::UnsupportedVersion { .. } => {
+            CommandError::new("UNSUPPORTED_CONFIG_VERSION", err.to_string())
+        }
+        ConfigError::InvalidCidr { .. } => CommandError::new("INVALID_CIDR", err.to_string()),
+        ConfigError::Parse(_) => CommandError::new("INVALID_CONFIG_FILE", err.to_string()),
+        ConfigError::Read { .. } | ConfigError::Write { .. } => {
+            CommandError::new("CONFIG_IMPORT_FAILED", err.to_string())
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_logs_folder_impl() -> Result<(), CommandError> {
+    let dir = crate::logging::resolve_logs_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| CommandError::new("OPEN_LOGS_FAILED", e.to_string()))?;
+    std::process::Command::new(crate::sysutil::explorer_exe())
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| CommandError::new("OPEN_LOGS_FAILED", e.to_string()))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_logs_folder_impl() -> Result<(), CommandError> {
+    Err(CommandError::new(
+        "UNSUPPORTED_OS",
+        "Opening logs folder in Explorer is only supported on Windows.",
+    ))
+}
+
+#[cfg(windows)]
+fn ensure_firewall_rule_impl() -> Result<(), CommandError> {
+    use crate::sysutil::{current_exe_clean, hidden_command, output_text, run_capture};
+
+    const FIREWALL_RULE_NAME: &str = "AppRoute Local Relay";
+
+    if !is_elevated() {
+        return Err(CommandError::new(
+            "NOT_ELEVATED",
+            "Administrator privileges are required to update Windows Firewall rules.",
+        ));
+    }
+
+    let exe = current_exe_clean().map_err(|e| CommandError::new("FIREWALL_RULE_FAILED", e))?;
+
+    // Delete any existing rule with the same name so updates stay idempotent.
+    let mut del = hidden_command("netsh.exe");
+    del.args(["advfirewall", "firewall", "delete", "rule"])
+        .arg(format!("name={FIREWALL_RULE_NAME}"));
+    let _ = run_capture(del, "FIREWALL_RULE_FAILED");
+
+    let mut add = hidden_command("netsh.exe");
+    add.args(["advfirewall", "firewall", "add", "rule"])
+        .arg(format!("name={FIREWALL_RULE_NAME}"))
+        .args(["dir=in", "action=allow", "protocol=TCP"])
+        .arg(format!("program={exe}"))
+        .args(["profile=any", "enable=yes"]);
+
+    let out = run_capture(add, "FIREWALL_RULE_FAILED")?;
+    if out.status.success() {
+        info!("ensured Windows Firewall allow rule");
+        Ok(())
+    } else {
+        let text = output_text(&out);
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("requires elevation") || lower.contains("access is denied") {
+            Err(CommandError::new(
+                "NOT_ELEVATED",
+                "Administrator privileges are required to update Windows Firewall rules.",
+            ))
+        } else {
+            Err(CommandError::new(
+                "FIREWALL_RULE_FAILED",
+                format!("netsh failed: {text}"),
+            ))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_firewall_rule_impl() -> Result<(), CommandError> {
+    Err(CommandError::new(
+        "UNSUPPORTED_OS",
+        "Windows Firewall rules are only supported on Windows.",
+    ))
+}
+
 #[cfg(windows)]
 fn relaunch_elevated(exe: &Path) -> Result<(), CommandError> {
     use std::ffi::OsStr;
@@ -607,4 +836,37 @@ fn relaunch_elevated(_exe: &Path) -> Result<(), CommandError> {
         "UNSUPPORTED_OS",
         "UAC elevation is only supported on Windows.",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_info_serializes_m4_fields() {
+        let proxy_id = Uuid::new_v4();
+        let mut proxy_health = HashMap::new();
+        proxy_health.insert(proxy_id, ProxyHealth::unknown());
+
+        let info = BootstrapInfo {
+            config: Config::default(),
+            status: EngineStatus::Stopped,
+            elevated: false,
+            config_path: r"C:\Users\me\AppData\Roaming\AppRoute\config.json".into(),
+            recovery_notice: None,
+            logs_dir: r"C:\Users\me\AppData\Roaming\AppRoute\logs".into(),
+            autostart_enabled: true,
+            proxy_health,
+        };
+
+        let val = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            val["logs_dir"],
+            r"C:\Users\me\AppData\Roaming\AppRoute\logs"
+        );
+        assert_eq!(val["autostart_enabled"], true);
+        assert!(val["proxy_health"][proxy_id.to_string()].is_object());
+        assert_eq!(val["config"]["settings"]["minimize_to_tray"], true);
+        assert_eq!(val["config"]["settings"]["health_check_interval_secs"], 60);
+    }
 }

@@ -1,31 +1,28 @@
 // Prevents additional console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod commands;
 mod credentials;
+mod logging;
 mod state;
+mod sysutil;
+mod tray;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use pb_core::{ConnEvent, Event};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tracing::{error, info, warn};
 
 use crate::state::AppState;
+use crate::tray::TrayController;
 
-fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .try_init();
-}
-
-/// Bridges `Engine` broadcast events to the Tauri webview with ~100ms batching
-/// for `Event::Connection` so connection floods never freeze the UI (Section 11).
-fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>) {
+/// Bridges `Engine` broadcast events to the Tauri webview (with ~100ms batching
+/// for `Event::Connection` so connection floods never freeze the UI, Section 11)
+/// and keeps the system tray menu label in sync with engine state.
+fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>, tray: Arc<TrayController>) {
     let mut rx = state.engine.subscribe();
     tauri::async_runtime::spawn(async move {
         let mut conn_batch: Vec<ConnEvent> = Vec::with_capacity(64);
@@ -35,6 +32,7 @@ fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>) {
                 res = rx.recv() => {
                     match res {
                         Ok(Event::EngineState(status)) => {
+                            tray.sync_status(&status);
                             let _ = app.emit("approute://engine-state", status);
                         }
                         Ok(Event::Connection(ev)) => {
@@ -72,7 +70,7 @@ fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>) {
 }
 
 fn main() {
-    init_tracing();
+    let _log_guard = logging::init_logging();
 
     let state = match AppState::initialize() {
         Ok(s) => Arc::new(s),
@@ -83,14 +81,42 @@ fn main() {
     };
 
     let state_for_setup = Arc::clone(&state);
+    let state_for_window = Arc::clone(&state);
     let state_for_exit = Arc::clone(&state);
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .on_window_event(move |window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let minimize = state_for_window
+                        .engine
+                        .current_config()
+                        .settings
+                        .minimize_to_tray;
+                    api.prevent_close();
+                    if minimize {
+                        let _ = window.hide();
+                    } else {
+                        tray::graceful_quit(
+                            window.app_handle().clone(),
+                            Arc::clone(&state_for_window),
+                        );
+                    }
+                }
+            }
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
-            spawn_event_bridge(handle, Arc::clone(&state_for_setup));
+            let tray = Arc::new(TrayController::setup(
+                &handle,
+                Arc::clone(&state_for_setup),
+            )?);
+            app.manage(Arc::clone(&tray));
+
+            spawn_event_bridge(handle, Arc::clone(&state_for_setup), tray);
+            tauri::async_runtime::spawn(Arc::clone(&state_for_setup).run_health_check_loop());
 
             // Respect `start_engine_on_launch` only when elevated.
             let cfg = state_for_setup.engine.current_config();
@@ -119,6 +145,8 @@ fn main() {
             commands::delete_proxy,
             commands::test_proxy,
             commands::test_proxy_draft,
+            commands::get_proxy_health_map,
+            commands::test_all_proxies,
             commands::add_app,
             commands::add_apps,
             commands::remove_app,
@@ -130,6 +158,13 @@ fn main() {
             commands::engine_status,
             commands::check_is_elevated,
             commands::restart_as_admin,
+            commands::get_autostart_enabled,
+            commands::set_autostart_enabled,
+            commands::get_logs_dir,
+            commands::open_logs_folder,
+            commands::export_config_dialog,
+            commands::import_config_dialog,
+            commands::ensure_firewall_rule,
         ]);
 
     let app = builder

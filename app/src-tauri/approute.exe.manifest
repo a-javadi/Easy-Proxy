@@ -7,6 +7,26 @@
     type="win32"
   />
   <description>AppRoute Per-Application Proxy Router</description>
+  <!--
+    REQUIRED: Common Controls v6. `tauri-plugin-dialog` -> `rfd` (feature
+    `common-controls-v6`) imports `TaskDialogIndirect` from COMCTL32.dll, which
+    only exists in the side-by-side v6 assembly. Supplying a custom manifest
+    replaces tauri-build's default one (which carries this dependency), so it
+    must be repeated here or Windows fails at load time with
+    "Entry Point Not Found: TaskDialogIndirect ... COMCTL32.dll".
+  -->
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

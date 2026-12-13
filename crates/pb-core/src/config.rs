@@ -161,6 +161,12 @@ pub struct Settings {
     pub theme: String,
     #[serde(default = "default_test_url")]
     pub test_url: String,
+    /// When `true`, closing the main window hides it to the system tray instead of exiting.
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    /// Seconds between background proxy health checks; `0` disables periodic checks.
+    #[serde(default = "default_health_check_interval_secs")]
+    pub health_check_interval_secs: u32,
 }
 
 impl Default for Settings {
@@ -180,6 +186,8 @@ impl Default for Settings {
             language: default_language(),
             theme: default_theme(),
             test_url: default_test_url(),
+            minimize_to_tray: true,
+            health_check_interval_secs: default_health_check_interval_secs(),
         }
     }
 }
@@ -206,6 +214,10 @@ fn default_theme() -> String {
 
 fn default_test_url() -> String {
     "http://cp.cloudflare.com/generate_204".to_string()
+}
+
+fn default_health_check_interval_secs() -> u32 {
+    60
 }
 
 impl Config {
@@ -277,13 +289,26 @@ impl Config {
         Ok(())
     }
 
-    /// Produces a sanitized copy suitable for export (strips credential manager keys).
-    pub fn sanitized_for_export(&self) -> Self {
+    /// Produces a sanitized copy suitable for export: every proxy's `credential_key`
+    /// is stripped so the exported file contains no credential references (and, since
+    /// passwords are never stored in `Config`, no passwords).
+    pub fn export_sanitized(&self) -> Self {
         let mut copy = self.clone();
-        for p in &mut copy.proxies {
+        copy.strip_credential_keys();
+        copy
+    }
+
+    /// Alias of [`Config::export_sanitized`] kept for backwards compatibility.
+    pub fn sanitized_for_export(&self) -> Self {
+        self.export_sanitized()
+    }
+
+    /// Clears every proxy's `credential_key` in place (used on import, since imported
+    /// keys would point at Credential Manager entries that do not exist on this machine).
+    pub fn strip_credential_keys(&mut self) {
+        for p in &mut self.proxies {
             p.credential_key = None;
         }
-        copy
     }
 }
 
@@ -357,6 +382,62 @@ mod tests {
             cfg2.validate(),
             Err(ConfigError::UnsupportedVersion { found: 999 })
         ));
+    }
+
+    #[test]
+    fn new_settings_default_when_missing() {
+        let json = r#"{"version":1,"settings":{"language":"fa"}}"#;
+        let cfg: Config = serde_json::from_str(json).unwrap();
+        assert!(cfg.settings.minimize_to_tray);
+        assert_eq!(cfg.settings.health_check_interval_secs, 60);
+        assert_eq!(cfg.settings.language, "fa");
+
+        let json2 = r#"{"version":1}"#;
+        let cfg2: Config = serde_json::from_str(json2).unwrap();
+        assert_eq!(cfg2.settings, Settings::default());
+
+        let json3 =
+            r#"{"version":1,"settings":{"minimize_to_tray":false,"health_check_interval_secs":0}}"#;
+        let cfg3: Config = serde_json::from_str(json3).unwrap();
+        assert!(!cfg3.settings.minimize_to_tray);
+        assert_eq!(cfg3.settings.health_check_interval_secs, 0);
+    }
+
+    #[test]
+    fn export_sanitized_strips_all_credential_references() {
+        let mut cfg = Config::default();
+        for i in 0..3 {
+            cfg.proxies.push(Proxy {
+                id: Uuid::new_v4(),
+                name: format!("p{i}"),
+                kind: ProxyKind::Http,
+                host: "proxy.example.com".into(),
+                port: 8080,
+                username: Some("bob".into()),
+                credential_key: Some(format!("approute:proxy:secret-key-{i}")),
+            });
+        }
+        let exported = cfg.export_sanitized();
+        assert!(exported.proxies.iter().all(|p| p.credential_key.is_none()));
+        // Original untouched.
+        assert!(cfg.proxies.iter().all(|p| p.credential_key.is_some()));
+        // Usernames / other fields preserved.
+        assert_eq!(exported.proxies[0].username.as_deref(), Some("bob"));
+        assert_eq!(exported.proxies.len(), 3);
+
+        let json = serde_json::to_string_pretty(&exported).unwrap();
+        assert!(!json.contains("credential_key"));
+        assert!(!json.contains("secret-key"));
+        assert!(!json.to_ascii_lowercase().contains("password"));
+
+        // Re-importing yields a valid config.
+        let reimported: Config = serde_json::from_str(&json).unwrap();
+        reimported.validate().unwrap();
+        assert_eq!(reimported, exported);
+
+        let mut stripped = cfg.clone();
+        stripped.strip_credential_keys();
+        assert_eq!(stripped, exported);
     }
 
     #[test]
