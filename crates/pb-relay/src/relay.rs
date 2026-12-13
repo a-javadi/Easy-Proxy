@@ -22,7 +22,7 @@ use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
 use tokio::io::{copy_bidirectional, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
-use tracing::{debug, warn};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::engine::CredentialStore;
@@ -216,7 +216,7 @@ async fn handle_connection(mut client: TcpStream, peer_addr: SocketAddr, ctx: Ar
         ctx.stats
             .unauthorized_rejected
             .fetch_add(1, Ordering::Relaxed);
-        debug!(peer = %peer_addr, local = %local_addr, "rejected unknown peer on relay port");
+        warn!(peer = %peer_addr, local = %local_addr, "rejected unknown peer on relay port");
         reset_and_drop(client);
         return;
     };

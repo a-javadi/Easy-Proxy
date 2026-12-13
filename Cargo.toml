@@ -5,6 +5,7 @@ members = [
     "crates/pb-proxy",
     "crates/pb-relay",
     "crates/pb-intercept",
+    "crates/pb-procinfo",
     "crates/pb-cli",
     "crates/pb-spike",
 ]
@@ -22,6 +23,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 dashmap = "6"
 directories = "6"
+ferrisetw = "1.2"
 ipnet = "2"
 libloading = "0.8"
 proptest = "1"
@@ -38,5 +40,7 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
 ] }

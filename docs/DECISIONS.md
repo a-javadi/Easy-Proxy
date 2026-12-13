@@ -52,3 +52,23 @@ This file records technical decisions made during AppRoute development, along wi
   4. **Recovery & Watchdog:** Process exit immediately restored normal networking; simulated worker stall triggered `WATCHDOG FIRED`, shut down WinDivert handles, and restored direct networking automatically.
   5. **Driver file lock:** Once loaded, Windows kernel locks `WinDivert64.sys` in place; test scripts and updaters must not attempt to overwrite an already-loaded identical `.sys` file while the WinDivert service is loaded.
 
+## D006 — Fast Single-PID Resolution via `NtQueryInformationProcess` & Negative Caching
+
+- **Date:** 2026-12-12
+- **Milestone:** M2
+- **Decision:** Resolve brand-new PIDs on demand using a single `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` + `GetProcessTimes` + `NtQueryInformationProcess(ProcessBasicInformation)` call (instead of `CreateToolhelp32Snapshot`), cache inaccessible/protected PIDs in `ProcessTracker`, and defer `GetFileVersionInfoW` display-name extraction strictly to the GUI's `list_grouped_processes()`.
+- **Rationale:**
+  1. Calling `CreateToolhelp32Snapshot` inside the WinDivert `SOCKET` event loop for protected/inaccessible background processes (Defender, System, VPN services) took ~5–15 ms per event and choked the `SOCKET` / pending-SYN queues under background traffic.
+  2. `NtQueryInformationProcess(ProcessBasicInformation)` retrieves `InheritedFromUniqueProcessId` from the already-opened handle in microseconds, and caching inaccessible PIDs ensures protected processes are never re-queried and never parked on the hot path.
+  3. Always resolve new PIDs *before* publishing `(local_port, remote_ip, remote_port)` into `pid_map` so the `NETWORK` worker never evaluates `RuleEngine::decide()` while `ProcessTracker` is still missing the PID.
+
+## D007 — Preserve Original Client `(IfIdx, SubIfIdx)` for Reflected `Relay -> App` Packets
+
+- **Date:** 2026-12-12
+- **Milestone:** M2
+- **Decision:** Store the client SYN's `(IfIdx, SubIfIdx)` per `flow.id` inside `pb-intercept`'s Windows layer and stamp it onto every reflected `Relay -> App` packet before inbound re-injection.
+- **Rationale:** On multi-homed Windows machines or when a TUN VPN (`sing-tun` / Hiddify) installs a `0.0.0.0/0` route with equal metric (`0`) alongside Wi-Fi/Ethernet, Windows routing can emit the relay's outbound `SYN-ACK` on a different interface index than the one owning `C_ip`. Re-injecting that inbound packet with the wrong `IfIdx` triggers silent drops under Windows' Strong Host Model. Preserving the client SYN's `(IfIdx, SubIfIdx)` guarantees reflected packets always enter on the interface owning `C_ip`, without leaking OS-specific interface indices into `pb-core`.
+- **Verification (M2):** Executed `scripts/manual-test.ps1` elevated on Windows 11 x64 with Defender Firewall enabled on Domain/Private/Public — all 11/11 checks across Scenarios S1–S8 passed (SOCKS5 + TLS SNI, non-proxy-aware raw HTTP Host sniff, unmatched direct bypass, orphaned child inheritance, local proxy loop guard S6, multi-proxy HTTP CONNECT + Direct S2, Block RST fast-fail S7, dead proxy fail-closed S4, live hot-reload S3, abrupt kill recovery S5, and watchdog stall recovery S8).
+
+
+

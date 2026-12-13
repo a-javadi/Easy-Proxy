@@ -1,0 +1,17 @@
+[package]
+name = "pb-procinfo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows process enumeration, ETW live process tracker, TCP owner lookup, and local proxy listener discovery"
+
+[dependencies]
+anyhow.workspace = true
+pb-core = { path = "../pb-core" }
+serde.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ferrisetw.workspace = true
+libloading.workspace = true
+windows.workspace = true

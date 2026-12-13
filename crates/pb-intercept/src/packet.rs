@@ -43,6 +43,89 @@ impl IpTcpMeta {
     }
 }
 
+/// Parsed metadata for an IPv4 or IPv6 UDP packet (used for QUIC/UDP-443 policy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpUdpMeta {
+    pub is_ipv6: bool,
+    pub src_ip: IpAddr,
+    pub dst_ip: IpAddr,
+    pub src_port: u16,
+    pub dst_port: u16,
+}
+
+/// Returns the wire length in bytes of the IPv4 or IPv6 packet starting at `buf[0]`.
+/// Used to split contiguous batches returned by `WinDivertRecvEx`.
+pub fn packet_wire_len(buf: &[u8]) -> Option<usize> {
+    if buf.len() < 6 {
+        return None;
+    }
+    match buf[0] >> 4 {
+        4 => {
+            let len = usize::from(u16::from_be_bytes([buf[2], buf[3]]));
+            if len >= 20 && len <= buf.len() {
+                Some(len)
+            } else {
+                None
+            }
+        }
+        6 => {
+            let payload = usize::from(u16::from_be_bytes([buf[4], buf[5]]));
+            let len = 40usize.checked_add(payload)?;
+            if len <= buf.len() {
+                Some(len)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Parses an IPv4 or IPv6 UDP packet header without heap allocation.
+pub fn parse_ip_udp(pkt: &[u8]) -> Option<IpUdpMeta> {
+    if pkt.is_empty() {
+        return None;
+    }
+    match pkt[0] >> 4 {
+        4 => {
+            if pkt.len() < 28 {
+                return None;
+            }
+            let ihl = usize::from(pkt[0] & 0x0F) * 4;
+            if ihl < 20 || pkt.len() < ihl + 8 {
+                return None;
+            }
+            if (u16::from_be_bytes([pkt[6], pkt[7]]) & 0x1FFF) != 0 || pkt[9] != IPPROTO_UDP {
+                return None;
+            }
+            let udp = &pkt[ihl..];
+            Some(IpUdpMeta {
+                is_ipv6: false,
+                src_ip: IpAddr::V4(Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15])),
+                dst_ip: IpAddr::V4(Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19])),
+                src_port: u16::from_be_bytes([udp[0], udp[1]]),
+                dst_port: u16::from_be_bytes([udp[2], udp[3]]),
+            })
+        }
+        6 => {
+            if pkt.len() < 48 || pkt[6] != IPPROTO_UDP {
+                return None;
+            }
+            let src_b: [u8; 16] = pkt[8..24].try_into().ok()?;
+            let dst_b: [u8; 16] = pkt[24..40].try_into().ok()?;
+            let udp = &pkt[40..];
+            Some(IpUdpMeta {
+                is_ipv6: true,
+                src_ip: IpAddr::V6(Ipv6Addr::from(src_b)),
+                dst_ip: IpAddr::V6(Ipv6Addr::from(dst_b)),
+                src_port: u16::from_be_bytes([udp[0], udp[1]]),
+                dst_port: u16::from_be_bytes([udp[2], udp[3]]),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Parses an IPv4 or IPv6 TCP packet header without heap allocation.
 pub fn parse_ip_tcp(pkt: &[u8]) -> Option<IpTcpMeta> {
     if pkt.is_empty() {
@@ -379,5 +462,7 @@ mod tests {
         assert_eq!(rep6r.src_port, 443);
         assert_eq!(rep6r.dst_ip, IpAddr::V6(c6));
         assert_eq!(rep6r.dst_port, 52000);
+        assert_eq!(packet_wire_len(&syn4), Some(40));
+        assert_eq!(packet_wire_len(&syn6), Some(60));
     }
 }

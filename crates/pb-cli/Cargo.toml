@@ -7,9 +7,11 @@ description = "Headless CLI for AppRoute: mock proxy servers, proxy testing, con
 
 [dependencies]
 anyhow.workspace = true
+arc-swap.workspace = true
 clap.workspace = true
 pb-core = { path = "../pb-core" }
 pb-intercept = { path = "../pb-intercept" }
+pb-procinfo = { path = "../pb-procinfo" }
 pb-proxy = { path = "../pb-proxy" }
 pb-relay = { path = "../pb-relay" }
 tokio.workspace = true

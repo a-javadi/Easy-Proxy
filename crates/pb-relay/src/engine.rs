@@ -79,19 +79,32 @@ impl Engine {
         credentials: Arc<dyn CredentialStore>,
         relay_cfg: RelayConfig,
     ) -> Result<Self> {
-        config.validate()?;
         let tracker = Arc::new(ProcessTracker::new());
+        let shared_config = Arc::new(ArcSwap::from_pointee(config));
+        Self::with_shared_state(shared_config, tracker, interceptor, credentials, relay_cfg)
+    }
+
+    /// Creates an `Engine` sharing `config` and `tracker` with a platform interceptor / process monitor.
+    pub fn with_shared_state(
+        config: Arc<ArcSwap<Config>>,
+        tracker: Arc<ProcessTracker>,
+        interceptor: Arc<dyn Interceptor>,
+        credentials: Arc<dyn CredentialStore>,
+        relay_cfg: RelayConfig,
+    ) -> Result<Self> {
+        let current = config.load();
+        current.validate()?;
         let events = EventSink::new(2048);
         let rules = Arc::new(RuleEngine::new(
             std::process::id(),
-            &config,
+            &current,
             Arc::clone(&tracker),
             events.clone(),
         )?);
         let flows = Arc::new(FlowTable::new(16_384));
 
         Ok(Self {
-            config: Arc::new(ArcSwap::from_pointee(config)),
+            config,
             interceptor,
             credentials,
             tracker,

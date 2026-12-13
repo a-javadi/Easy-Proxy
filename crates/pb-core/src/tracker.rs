@@ -77,6 +77,8 @@ struct Inner {
     records: HashMap<ProcessKey, ProcessRecord>,
     /// Currently live PID -> its creation_time
     live_by_pid: HashMap<u32, u64>,
+    /// Protected/inaccessible PIDs (never match rules; cached so we never re-query them on the hot path).
+    inaccessible_pids: HashSet<u32>,
     /// History of PID -> most recent known creation_times (for parent resolution when parent exited)
     pid_history: HashMap<u32, Vec<u64>>,
     rules: Option<TrackerRuleMap>,
@@ -159,6 +161,7 @@ impl ProcessTracker {
                 alive: true,
             },
         );
+        guard.inaccessible_pids.remove(&pid);
         guard.live_by_pid.insert(pid, creation_time);
         let hist = guard.pid_history.entry(pid).or_default();
         if !hist.contains(&creation_time) {
@@ -178,8 +181,28 @@ impl ProcessTracker {
         if guard.live_by_pid.get(&pid) == Some(&creation_time) {
             guard.live_by_pid.remove(&pid);
         }
+        guard.inaccessible_pids.remove(&pid);
 
         gc_dead_locked(&mut guard);
+    }
+
+    /// Marks `pid` as protected/inaccessible so hot-path checks treat it as known (`Direct`)
+    /// without repeatedly attempting `OpenProcess` or parking its SYNs.
+    pub fn mark_inaccessible(&self, pid: u32) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.inaccessible_pids.insert(pid);
+    }
+
+    /// Clears a previously marked inaccessible PID (e.g., on `ProcessStop` / PID exit).
+    pub fn clear_inaccessible(&self, pid: u32) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.inaccessible_pids.remove(&pid);
+    }
+
+    /// Returns `true` if `pid` is either tracked or known to be protected/inaccessible.
+    pub fn is_known(&self, pid: u32) -> bool {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.live_by_pid.contains_key(&pid) || guard.inaccessible_pids.contains(&pid)
     }
 
     /// Fast hot-path lookup of a live process by PID (zero OS syscalls).

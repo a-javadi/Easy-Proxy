@@ -7,11 +7,19 @@ description = "Cross-platform interception layer: MockInterceptor, pure IPv4/IPv
 
 [dependencies]
 anyhow.workspace = true
+arc-swap.workspace = true
+chrono.workspace = true
+dashmap.workspace = true
 pb-core = { path = "../pb-core" }
+pb-procinfo = { path = "../pb-procinfo" }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+libloading.workspace = true
+windows.workspace = true
 
 [dev-dependencies]
 pb-proxy = { path = "../pb-proxy" }
