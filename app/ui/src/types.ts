@@ -59,7 +59,7 @@ export type EngineStatus =
   | { state: 'running' }
   | { state: 'error'; message: string };
 
-export type ProxyHealthState = 'unknown' | 'ok' | 'degraded' | 'down';
+export type ProxyHealthState = 'unknown' | 'ok' | 'slow' | 'down';
 
 export interface ProxyHealth {
   state: ProxyHealthState;
@@ -76,7 +76,7 @@ export interface ProcessEntry {
   is_system: boolean;
 }
 
-export type ConnState = 'opening' | 'active' | 'closed' | 'blocked' | 'failed';
+export type ConnState = 'opened' | 'updated' | 'closed' | 'blocked' | 'failed';
 
 export interface ConnEvent {
   id: number;

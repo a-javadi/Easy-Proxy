@@ -35,8 +35,8 @@ export function ProxyHealthBadge({ health, testing = false }: ProxyHealthBadgePr
 
   if (health.ok) {
     const ms = health.latency_ms ?? 0;
-    const degraded = health.state === 'degraded';
-    if (degraded) {
+    const slow = health.state === 'slow';
+    if (slow) {
       return (
         <span
           title={t('health.degradedTooltip', { ms })}

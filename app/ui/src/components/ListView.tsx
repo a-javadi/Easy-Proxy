@@ -223,7 +223,9 @@ export function ListView({
                               const h = proxyHealth[p.id];
                               const suffix =
                                 h?.ok && h.latency_ms !== null
-                                  ? ` (${h.latency_ms}ms)`
+                                  ? h.state === 'slow'
+                                    ? ` (${h.latency_ms}ms · ${t('health.slow')})`
+                                    : ` (${h.latency_ms}ms)`
                                   : h && !h.ok && h.state === 'down'
                                     ? ` (${t('health.down')})`
                                     : '';

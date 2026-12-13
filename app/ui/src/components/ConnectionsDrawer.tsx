@@ -34,9 +34,9 @@ const GRID_COLUMNS =
 
 function getStateLabelKey(state: ConnState): string {
   switch (state) {
-    case 'opening':
+    case 'opened':
       return 'connections.stateOpening';
-    case 'active':
+    case 'updated':
       return 'connections.stateActive';
     case 'closed':
       return 'connections.stateClosed';
@@ -53,7 +53,7 @@ function StateCell({ state, error }: { state: ConnState; error: string | null })
   const title = error ? `${label}: ${error}` : label;
 
   switch (state) {
-    case 'opening':
+    case 'opened':
       return (
         <span
           title={title}
@@ -63,7 +63,7 @@ function StateCell({ state, error }: { state: ConnState; error: string | null })
           <span className="truncate">{label}</span>
         </span>
       );
-    case 'active':
+    case 'updated':
       return (
         <span
           title={title}
@@ -190,7 +190,7 @@ export function ConnectionsDrawer() {
     let bytesUp = 0;
     let bytesDown = 0;
     for (const ev of recentConnections) {
-      if (ev.state === 'active' || ev.state === 'opening') {
+      if (ev.state === 'opened' || ev.state === 'updated') {
         activeFlows += 1;
       }
       bytesUp += ev.bytes_up;
@@ -208,8 +208,8 @@ export function ConnectionsDrawer() {
     const directLabel = t('connections.viaDirect').toLowerCase();
     const blockLabel = t('connections.viaBlock').toLowerCase();
     const stateLabels: Record<ConnState, string> = {
-      opening: t('connections.stateOpening').toLowerCase(),
-      active: t('connections.stateActive').toLowerCase(),
+      opened: t('connections.stateOpening').toLowerCase(),
+      updated: t('connections.stateActive').toLowerCase(),
       closed: t('connections.stateClosed').toLowerCase(),
       blocked: t('connections.stateBlocked').toLowerCase(),
       failed: t('connections.stateFailed').toLowerCase(),
@@ -236,7 +236,7 @@ export function ConnectionsDrawer() {
         ev.dst.toLowerCase().includes(normalizedQuery) ||
         viaText.includes(normalizedQuery) ||
         ev.state.includes(normalizedQuery) ||
-        stateLabels[ev.state].includes(normalizedQuery)
+        (stateLabels[ev.state] ?? '').includes(normalizedQuery)
       ) {
         indices.push(i);
       }
