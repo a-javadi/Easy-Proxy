@@ -11,10 +11,30 @@
 - **Milestone M1 (Core Libraries):** Complete (`pb-core`, `pb-proxy`, `pb-relay`, `pb-intercept`, `pb-cli`).
 - **Milestone M2 (Windows Engine):** Complete and verified 11/11 across Scenarios S1–S8 (`pb-procinfo` with ETW process tracker & loop guard, dual-stack IPv4/IPv6 WinDivert interceptor, QUIC/UDP-443 blocking, watchdog, `pb-cli run --config` with live hot-reload).
 - **Milestone M3 (GUI MVP):** Complete (`app/src-tauri` Tauri v2 + `app/ui` React + React Flow v12 + List View + Windows Credential Manager + extracted app icons + Persian RTL / English i18n with bundled Vazirmatn font + elevated Windows manifest).
+- **Milestone M4 (Polish & Installer):** Live connections drawer, periodic proxy health checks, system tray icon, Task Scheduler autostart, rotating file logging, password-free config export/import, actionable error banners, and Windows NSIS installer packaging (`scripts/build-installer.ps1`, [docs/INSTALLER.md](docs/INSTALLER.md)).
 
 ---
 
-## Quick Start (Desktop GUI)
+## Windows Installer (NSIS)
+
+To package AppRoute into a per-machine Windows installer (`AppRoute_<version>_x64-setup.exe`) using Tauri v2 + NSIS:
+
+1. Extract official signed WinDivert 2.2.2 to `third_party\windivert\WinDivert-2.2.2-A\` (see [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md)).
+2. Run the build script from PowerShell:
+
+```powershell
+# Validate config, NSIS hooks, and WinDivert staging without building the full setup .exe
+powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1 -DryRun
+
+# Build frontend, AppRoute.exe, and NSIS installer (target\release\bundle\nsis\AppRoute_0.1.0_x64-setup.exe)
+powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
+```
+
+The installer installs `AppRoute.exe`, signed unmodified `WinDivert.dll` + `WinDivert64.sys`, and `WinDivert-LICENSE.txt` into `C:\Program Files\AppRoute\`, and creates one static program-scoped Windows Defender Firewall inbound TCP allow rule (`"AppRoute Local Relay"`). Uninstallation stops `AppRoute.exe` and the `WinDivert` driver service cleanly, removes the firewall rule and `"AppRoute"` Scheduled Task, and preserves `%APPDATA%\AppRoute\` (user configuration and logs) unless you opt in to delete them. See [docs/INSTALLER.md](docs/INSTALLER.md) for full details, silent flags, and antivirus/code-signing notes.
+
+---
+
+## Quick Start (Desktop GUI — Development Build)
 
 ```powershell
 # 1. Build frontend assets
@@ -57,7 +77,7 @@ Configuration is saved atomically to `%APPDATA%\AppRoute\config.json` (with `.ba
 .\target\release\pb-cli.exe run --config .\config.json
 ```
 
-> **Windows Defender Firewall note:** Redirected connections enter AppRoute's local relay as inbound packets. When Windows Defender Firewall is enabled, add one static inbound TCP allow rule for `pb-cli.exe` / `approute.exe` (handled automatically by the installer in M4, and temporarily by `scripts/manual-test.ps1`). AppRoute's relay still strictly rejects any connection not present in its active `FlowTable`.
+> **Windows Defender Firewall note:** Redirected connections enter AppRoute's local relay as inbound packets. When Windows Defender Firewall is enabled, add one static inbound TCP allow rule (`"AppRoute Local Relay"`) for `pb-cli.exe` / `AppRoute.exe` (handled automatically by the NSIS installer, via Settings/banner inside AppRoute, and temporarily by `scripts/manual-test.ps1`). AppRoute's relay still strictly rejects any connection not present in its active `FlowTable`.
 
 ---
 
