@@ -112,6 +112,19 @@ function Resolve-CargoTargetDirectory([string]$RepoRoot) {
     return (Join-Path $RepoRoot "target")
 }
 
+function Test-FileLocked([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $false
+    }
+    try {
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $stream.Dispose()
+        return $false
+    } catch {
+        return $true
+    }
+}
+
 $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $AppDir = Join-Path $RepoRoot "app"
 $SrcTauriDir = Join-Path $AppDir "src-tauri"
@@ -240,6 +253,56 @@ foreach ($staged in @($StagedDll, $StagedSys, $StagedLicense)) {
     Write-Host ("  Staged {0,-22} ({1:N0} bytes)" -f $item.Name, $item.Length)
 }
 
+Write-Step "Checking Cargo target directory for locked WinDivert driver files"
+
+$OriginalCargoTargetDir = $env:CARGO_TARGET_DIR
+$BaseCargoTargetDir = Resolve-CargoTargetDirectory -RepoRoot $RepoRoot
+$ProfileSubdir = if ($DryRun) { "debug" } else { "release" }
+$ProfileTargetDir = Join-Path $BaseCargoTargetDir $ProfileSubdir
+$CheckFiles = @("WinDivert64.sys", "WinDivert.dll")
+$LockedFiles = @($CheckFiles | ForEach-Object { Join-Path $ProfileTargetDir $_ } | Where-Object { Test-FileLocked $_ })
+
+if ($LockedFiles.Count -gt 0) {
+    Write-Host "  Detected write-locked WinDivert file(s) in ${ProfileTargetDir}:" -ForegroundColor Yellow
+    foreach ($lockedPath in $LockedFiles) {
+        Write-Host "    $lockedPath" -ForegroundColor Yellow
+    }
+
+    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($isAdmin) {
+        Write-Host "  Running elevated; attempting 'sc.exe stop WinDivert'..."
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & "$env:WINDIR\System32\sc.exe" stop WinDivert | Out-Null
+        } finally {
+            $ErrorActionPreference = $prevPref
+        }
+        Start-Sleep -Milliseconds 500
+        $LockedFiles = @($CheckFiles | ForEach-Object { Join-Path $ProfileTargetDir $_ } | Where-Object { Test-FileLocked $_ })
+    }
+}
+
+$EffectiveTargetDir = $BaseCargoTargetDir
+$IsolatedCargoTarget = $false
+if ($LockedFiles.Count -gt 0) {
+    if ([string]::IsNullOrWhiteSpace($OriginalCargoTargetDir)) {
+        $EffectiveTargetDir = Join-Path $RepoRoot "target\installer-build"
+        $env:CARGO_TARGET_DIR = $EffectiveTargetDir
+        $IsolatedCargoTarget = $true
+        Write-Host "  WinDivert64.sys is still locked (active WinDivert driver service). Isolating build in '$EffectiveTargetDir'." -ForegroundColor Yellow
+        $IsolatedLocked = @($CheckFiles | ForEach-Object { Join-Path (Join-Path $EffectiveTargetDir $ProfileSubdir) $_ } | Where-Object { Test-FileLocked $_ })
+        if ($IsolatedLocked.Count -gt 0) {
+            throw "Isolated target directory '$EffectiveTargetDir' also has write-locked WinDivert file(s): $($IsolatedLocked -join ', ')."
+        }
+    } else {
+        throw "WinDivert file(s) in '$ProfileTargetDir' are write-locked by an active WinDivert service and CARGO_TARGET_DIR is explicitly pinned ('$OriginalCargoTargetDir'). Run 'sc.exe stop WinDivert' from an elevated prompt or unset CARGO_TARGET_DIR and retry."
+    }
+} else {
+    Write-Host "  Target directory OK: $ProfileTargetDir"
+}
+
+try {
 if ($DryRun) {
     Write-Step "DryRun: running cargo check -p approute-app with bundle resource overlay"
 
@@ -321,8 +384,7 @@ if (Test-Path -LiteralPath $LocalTauriCli) {
 
 Write-Step "Verifying NSIS installer artifact"
 
-$CargoTargetDir = Resolve-CargoTargetDirectory -RepoRoot $RepoRoot
-$NsisOutDir = Join-Path $CargoTargetDir "release\bundle\nsis"
+$NsisOutDir = Join-Path $EffectiveTargetDir "release\bundle\nsis"
 if (-not (Test-Path -LiteralPath $NsisOutDir)) {
     throw "Expected NSIS bundle output directory not found: $NsisOutDir"
 }
@@ -348,3 +410,12 @@ Write-Host "`n[PASS] NSIS installer built successfully:" -ForegroundColor Green
 Write-Host "  Path   : $($SetupExe.FullName)"
 Write-Host "  Size   : $SizeMb MB ($($SetupExe.Length) bytes)"
 Write-Host "  SHA256 : $Hash"
+} finally {
+    if ($IsolatedCargoTarget) {
+        if ($null -eq $OriginalCargoTargetDir) {
+            Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:CARGO_TARGET_DIR = $OriginalCargoTargetDir
+        }
+    }
+}

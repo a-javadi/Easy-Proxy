@@ -46,6 +46,8 @@ On success, the script outputs the path, size, and SHA-256 hash of the generated
 target\release\bundle\nsis\AppRoute_<version>_x64-setup.exe
 ```
 
+> **Active `WinDivert` driver lock handling:** If `target\release\WinDivert64.sys` is already write-locked by a running `WinDivert` kernel driver (e.g., after running `scripts\manual-test.ps1`), `build-installer.ps1` attempts `sc.exe stop WinDivert` when running elevated; if still locked (and `CARGO_TARGET_DIR` is not explicitly set), it automatically isolates the build in `target\installer-build\` so bundling succeeds cleanly without `os error 32`.
+
 ---
 
 ## 3. What the Installer Installs & Configures

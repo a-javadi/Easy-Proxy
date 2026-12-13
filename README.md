@@ -43,7 +43,7 @@ npm install
 npm run build
 cd ..\..
 
-# 2. Build elevated release executable (embeds requireAdministrator manifest)
+# 2. Build elevated release executable (embeds requireAdministrator manifest; outputs approute-app.exe)
 cargo build --release -p approute-app
 
 # 3. Ensure WinDivert.dll and WinDivert64.sys are in target\release\
@@ -52,6 +52,8 @@ cargo build --release -p approute-app
 # 4. Launch AppRoute (prompts UAC automatically)
 .\target\release\approute-app.exe
 ```
+
+> **Executable naming:** Direct `cargo build --release -p approute-app` outputs `target\release\approute-app.exe`, whereas Tauri bundling (`.\scripts\build-installer.ps1`) applies `mainBinaryName: "AppRoute"` from [app/src-tauri/tauri.conf.json](app/src-tauri/tauri.conf.json) to produce `AppRoute.exe` and `AppRoute_<version>_x64-setup.exe`.
 
 Configuration is saved atomically to `%APPDATA%\AppRoute\config.json` (with `.bak` recovery). Proxy passwords are stored **only** in Windows Credential Manager and never written to `config.json`.
 
