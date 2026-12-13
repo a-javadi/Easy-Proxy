@@ -87,6 +87,17 @@ impl WinDivertInterceptor {
     }
 }
 
+/// Base offset for synthetic blocked-connection event IDs: stays above `FlowTable`
+/// IDs (which start at 1) while remaining safely within JS `Number.MAX_SAFE_INTEGER` (`2^53 - 1`).
+const BLOCKED_EVENT_ID_BASE: u64 = 1u64 << 48;
+
+static NEXT_BLOCKED_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_blocked_event_id() -> u64 {
+    let seq = NEXT_BLOCKED_SEQ.fetch_add(1, Ordering::Relaxed);
+    BLOCKED_EVENT_ID_BASE + seq
+}
+
 struct Shared {
     wd_lib: Arc<WinDivertLib>,
     net_handle: Arc<WinDivertHandle>,
@@ -738,7 +749,7 @@ fn apply_syn_decision(
         Decision::Direct => PacketOutcome::SendUnchanged,
         Decision::Block => {
             shared.events.emit(Event::Connection(ConnEvent {
-                id: 0,
+                id: next_blocked_event_id(),
                 ts: Utc::now(),
                 pid,
                 app_id: shared.tracker.lookup(pid).and_then(|p| p.matched_app),
@@ -850,5 +861,22 @@ fn dispatch_syn_with_pid(shared: &Shared, pkt: &mut [u8], addr: &mut WinDivertAd
             }
         }
         PacketOutcome::DropOrParked => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocked_event_ids_are_monotonic_and_js_safe() {
+        const JS_MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1;
+        let a = next_blocked_event_id();
+        let b = next_blocked_event_id();
+        let c = next_blocked_event_id();
+        assert!(a >= BLOCKED_EVENT_ID_BASE);
+        assert_eq!(b, a + 1);
+        assert_eq!(c, b + 1);
+        assert!(c < JS_MAX_SAFE_INTEGER);
     }
 }
