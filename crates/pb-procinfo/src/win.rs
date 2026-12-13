@@ -13,6 +13,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anyhow::Result;
+use base64::Engine as _;
+use dashmap::DashMap;
 use ferrisetw::parser::Parser;
 use ferrisetw::provider::Provider;
 use ferrisetw::schema_locator::SchemaLocator;
@@ -22,23 +24,31 @@ use pb_core::{normalize_exe_path, ProcessTracker};
 use tracing::{debug, info, warn};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, INVALID_HANDLE_VALUE, NO_ERROR,
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, SelectObject, BITMAP,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
 };
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
     MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, QueryDosDeviceW, VerQueryValueW,
+    FILE_FLAGS_AND_ATTRIBUTES,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 use crate::{fallback_display_name, is_windows_system_exe, ProcessEntry, ProcessSnapshot};
 
@@ -749,6 +759,215 @@ fn nt_device_path_to_win32(nt_path: &str, device_map: &[(String, String)]) -> St
     nt_path.to_string()
 }
 
+/// Returns `true` if the current process is running with elevated (Administrator) privileges.
+pub fn is_elevated() -> bool {
+    let mut token = HANDLE::default();
+    // SAFETY: `GetCurrentProcess()` returns a pseudo-handle; `token` is closed before returning.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut returned: u32 = 0;
+    // SAFETY: `elevation` is properly sized for `TokenElevation`.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            u32::try_from(std::mem::size_of::<TOKEN_ELEVATION>()).unwrap_or(4),
+            &mut returned,
+        )
+    }
+    .is_ok();
+    // SAFETY: `token` was opened by `OpenProcessToken`.
+    let _ = unsafe { CloseHandle(token) };
+    ok && elevation.TokenIsElevated != 0
+}
+
+/// Resolves a human-friendly display name for an executable path using its PE version info
+/// (`FileDescription`), falling back to the filename stem.
+pub fn resolve_exe_display_name(exe_path: &str) -> String {
+    query_file_description(exe_path).unwrap_or_else(|| fallback_display_name(exe_path))
+}
+
+fn icon_cache() -> &'static DashMap<String, Option<String>> {
+    static CACHE: OnceLock<DashMap<String, Option<String>>> = OnceLock::new();
+    CACHE.get_or_init(DashMap::new)
+}
+
+/// Extracts the shell icon for `exe_path`, encodes it as a 32-bit RGBA PNG data URL
+/// (`data:image/png;base64,...`), and caches the result in memory.
+pub fn extract_exe_icon_data_url(exe_path: &str) -> Option<String> {
+    let key = normalize_exe_path(exe_path);
+    if let Some(cached) = icon_cache().get(&key) {
+        return cached.value().clone();
+    }
+    let extracted = extract_exe_icon_uncached(exe_path);
+    icon_cache().insert(key, extracted.clone());
+    extracted
+}
+
+fn extract_exe_icon_uncached(exe_path: &str) -> Option<String> {
+    let wide: Vec<u16> = OsStr::new(exe_path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut shfi = SHFILEINFOW::default();
+    // SAFETY: `wide` is NUL-terminated and `shfi` has exact `SHFILEINFOW` size.
+    let res = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut shfi),
+            u32::try_from(std::mem::size_of::<SHFILEINFOW>()).ok()?,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    if res == 0 || shfi.hIcon.0.is_null() {
+        return None;
+    }
+    let icon = shfi.hIcon;
+    let data_url = hicon_to_png_data_url(icon);
+    // SAFETY: `icon` was allocated by `SHGetFileInfoW` with `SHGFI_ICON`.
+    let _ = unsafe { DestroyIcon(icon) };
+    data_url
+}
+
+fn hicon_to_png_data_url(icon: HICON) -> Option<String> {
+    let mut info = ICONINFO::default();
+    // SAFETY: `icon` is a valid `HICON`; any returned bitmaps are deleted unconditionally below.
+    unsafe { GetIconInfo(icon, &mut info) }.ok()?;
+
+    let result = (|| -> Option<String> {
+        let color_bmp: HBITMAP = info.hbmColor;
+        if color_bmp.0.is_null() {
+            return None;
+        }
+        let mut bm = BITMAP::default();
+        // SAFETY: `color_bmp` is a valid `HBITMAP`.
+        let got = unsafe {
+            GetObjectW(
+                HGDIOBJ(color_bmp.0),
+                i32::try_from(std::mem::size_of::<BITMAP>()).ok()?,
+                Some((&mut bm as *mut BITMAP).cast()),
+            )
+        };
+        if got == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 || bm.bmWidth > 512 || bm.bmHeight > 512
+        {
+            return None;
+        }
+        let width = u32::try_from(bm.bmWidth).ok()?;
+        let height = u32::try_from(bm.bmHeight).ok()?;
+
+        // SAFETY: Compatible memory DC for `GetDIBits`, deleted unconditionally below.
+        let hdc = unsafe { CreateCompatibleDC(None) };
+        if hdc.0.is_null() {
+            return None;
+        }
+
+        let rgba = (|| -> Option<Vec<u8>> {
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).ok()?,
+                    biWidth: bm.bmWidth,
+                    biHeight: -bm.bmHeight, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            let pixel_count = usize::try_from(width)
+                .ok()?
+                .checked_mul(usize::try_from(height).ok()?)?;
+            let mut bgra = vec![0u8; pixel_count.checked_mul(4)?];
+
+            // SAFETY: `hdc` and `color_bmp` are valid; `bgra` holds `width * height * 4` bytes.
+            let old = unsafe { SelectObject(hdc, HGDIOBJ(color_bmp.0)) };
+            let scanlines = unsafe {
+                GetDIBits(
+                    hdc,
+                    color_bmp,
+                    0,
+                    height,
+                    Some(bgra.as_mut_ptr().cast()),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                )
+            };
+            let _ = unsafe { SelectObject(hdc, old) };
+            if scanlines == 0 {
+                return None;
+            }
+
+            // Detect legacy icons whose 32-bit color bitmap has zeroed alpha channel; apply mask if present.
+            let has_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+            if !has_alpha && !info.hbmMask.0.is_null() {
+                let mut mask_bgra = vec![0u8; pixel_count * 4];
+                // SAFETY: `info.hbmMask` is valid; reading as 32-bit top-down DIB.
+                let mask_lines = unsafe {
+                    GetDIBits(
+                        hdc,
+                        info.hbmMask,
+                        0,
+                        height,
+                        Some(mask_bgra.as_mut_ptr().cast()),
+                        &mut bmi,
+                        DIB_RGB_COLORS,
+                    )
+                };
+                if mask_lines > 0 {
+                    for (px, m) in bgra
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(mask_bgra.as_chunks::<4>().0.iter())
+                    {
+                        // Mask bit 0 (black) = opaque pixel, bit 1 (white) = transparent pixel.
+                        px[3] = if m[0] == 0 { 255 } else { 0 };
+                    }
+                } else {
+                    for px in bgra.as_chunks_mut::<4>().0 {
+                        px[3] = 255;
+                    }
+                }
+            }
+
+            // Convert BGRA -> RGBA for PNG encoder.
+            for px in bgra.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+            Some(bgra)
+        })();
+
+        // SAFETY: `hdc` was created by `CreateCompatibleDC`.
+        let _ = unsafe { DeleteDC(hdc) };
+
+        let rgba = rgba?;
+        let mut png_bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png_bytes, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().ok()?;
+            writer.write_image_data(&rgba).ok()?;
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+        Some(format!("data:image/png;base64,{b64}"))
+    })();
+
+    // SAFETY: `GetIconInfo` creates new bitmaps that caller must delete.
+    if !info.hbmColor.0.is_null() {
+        let _ = unsafe { DeleteObject(HGDIOBJ(info.hbmColor.0)) };
+    }
+    if !info.hbmMask.0.is_null() {
+        let _ = unsafe { DeleteObject(HGDIOBJ(info.hbmMask.0)) };
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,5 +980,19 @@ mod tests {
         let me = snaps.iter().find(|p| p.pid == own_pid).unwrap();
         assert!(me.creation_time > 0);
         assert!(!me.exe_path.is_empty());
+    }
+
+    #[test]
+    fn can_extract_icon_and_check_elevation_on_windows() {
+        let _ = is_elevated();
+        let explorer = r"C:\Windows\explorer.exe";
+        if std::path::Path::new(explorer).exists() {
+            let icon = extract_exe_icon_data_url(explorer);
+            assert!(icon
+                .as_deref()
+                .is_some_and(|s| s.starts_with("data:image/png;base64,")));
+            let name = resolve_exe_display_name(explorer);
+            assert!(!name.is_empty());
+        }
     }
 }

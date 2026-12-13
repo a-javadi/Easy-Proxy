@@ -70,5 +70,16 @@ This file records technical decisions made during AppRoute development, along wi
 - **Rationale:** On multi-homed Windows machines or when a TUN VPN (`sing-tun` / Hiddify) installs a `0.0.0.0/0` route with equal metric (`0`) alongside Wi-Fi/Ethernet, Windows routing can emit the relay's outbound `SYN-ACK` on a different interface index than the one owning `C_ip`. Re-injecting that inbound packet with the wrong `IfIdx` triggers silent drops under Windows' Strong Host Model. Preserving the client SYN's `(IfIdx, SubIfIdx)` guarantees reflected packets always enter on the interface owning `C_ip`, without leaking OS-specific interface indices into `pb-core`.
 - **Verification (M2):** Executed `scripts/manual-test.ps1` elevated on Windows 11 x64 with Defender Firewall enabled on Domain/Private/Public — all 11/11 checks across Scenarios S1–S8 passed (SOCKS5 + TLS SNI, non-proxy-aware raw HTTP Host sniff, unmatched direct bypass, orphaned child inheritance, local proxy loop guard S6, multi-proxy HTTP CONNECT + Direct S2, Block RST fast-fail S7, dead proxy fail-closed S4, live hot-reload S3, abrupt kill recovery S5, and watchdog stall recovery S8).
 
+## D008 — M3 Tauri v2 Manifest Strategy, Credential Manager, and Zero-Remote-Asset UI
+
+- **Date:** 2026-12-13
+- **Milestone:** M3
+- **Decision:**
+  1. Embed `approute.exe.manifest` (`requestedExecutionLevel level="requireAdministrator"`) automatically via `tauri-build` on `release` builds (and when `APPROUTE_REQUIRE_ADMIN=1`), while keeping `debug` / `cargo test` runnable non-elevated with runtime `is_elevated()` detection + blocking "Restart as Administrator" UAC banner.
+  2. Store proxy passwords exclusively in Windows Credential Manager (`keyring` crate, service `"AppRoute"`, key `"proxy:<uuid>"`), keeping `config.json` strictly password-free.
+  3. Bundle Vazirmatn (`@fontsource/vazirmatn`) and Inter (`@fontsource/inter`) locally in Vite so the Tauri CSP (`default-src 'self'; img-src 'self' data:; font-src 'self' data:`) makes zero external network requests.
+  4. Use `npm` for `app/ui` (matching the system toolchain cleanly without extra global installs), enforcing `tsc --noEmit` (`strict: true`, no `any`) and `eslint` flat config.
+- **Rationale:** Keeps `cargo test --workspace` working non-elevated in CI and local development while guaranteeing release executables prompt for Administrator elevation automatically via Windows manifest, and satisfies Section 13.3 (zero remote webview content, strict CSP, no plaintext secrets).
+
 
 

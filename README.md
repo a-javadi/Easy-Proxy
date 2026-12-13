@@ -9,7 +9,31 @@
 
 - **Milestone M0 (Go/No-Go Spike):** Verified on Windows 11 x64 with Defender Firewall enabled.
 - **Milestone M1 (Core Libraries):** Complete (`pb-core`, `pb-proxy`, `pb-relay`, `pb-intercept`, `pb-cli`).
-- **Milestone M2 (Windows Engine):** `pb-procinfo` (ETW + Toolhelp process tracker, loop guard), dual-stack IPv4/IPv6 WinDivert interceptor, QUIC/UDP-443 blocking, watchdog, and `pb-cli run --config` with live hot-reload.
+- **Milestone M2 (Windows Engine):** Complete and verified 11/11 across Scenarios S1–S8 (`pb-procinfo` with ETW process tracker & loop guard, dual-stack IPv4/IPv6 WinDivert interceptor, QUIC/UDP-443 blocking, watchdog, `pb-cli run --config` with live hot-reload).
+- **Milestone M3 (GUI MVP):** Complete (`app/src-tauri` Tauri v2 + `app/ui` React + React Flow v12 + List View + Windows Credential Manager + extracted app icons + Persian RTL / English i18n with bundled Vazirmatn font + elevated Windows manifest).
+
+---
+
+## Quick Start (Desktop GUI)
+
+```powershell
+# 1. Build frontend assets
+cd app\ui
+npm install
+npm run build
+cd ..\..
+
+# 2. Build elevated release executable (embeds requireAdministrator manifest)
+cargo build --release -p approute-app
+
+# 3. Ensure WinDivert.dll and WinDivert64.sys are in target\release\
+#    (already staged if you ran scripts\manual-test.ps1)
+
+# 4. Launch AppRoute (prompts UAC automatically)
+.\target\release\approute-app.exe
+```
+
+Configuration is saved atomically to `%APPDATA%\AppRoute\config.json` (with `.bak` recovery). Proxy passwords are stored **only** in Windows Credential Manager and never written to `config.json`.
 
 ---
 

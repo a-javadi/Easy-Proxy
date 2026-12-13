@@ -1,0 +1,771 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  Handle,
+  MarkerType,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useEdgesState,
+  useNodesState,
+  useReactFlow,
+  type Connection,
+  type Edge,
+  type Node,
+  type NodeProps,
+  type NodeTypes,
+  type OnNodeDrag,
+} from '@xyflow/react';
+import {
+  AlertTriangle,
+  AppWindow,
+  ArrowRight,
+  Ban,
+  CheckCircle2,
+  GitFork,
+  Globe,
+  LayoutGrid,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  Server,
+  Trash2,
+  WifiOff,
+  Zap,
+} from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
+import type { AppEntry, Proxy, ProxyHealth, Target } from '../types';
+
+const TARGET_DIRECT_NODE_ID = 'target:direct';
+const TARGET_BLOCK_NODE_ID = 'target:block';
+
+function proxyNodeId(proxyId: string): string {
+  return `target:proxy:${proxyId}`;
+}
+
+function appNodeId(appId: string): string {
+  return `app:${appId}`;
+}
+
+function targetToNodeId(target: Target): string {
+  if (target.type === 'direct') return TARGET_DIRECT_NODE_ID;
+  if (target.type === 'block') return TARGET_BLOCK_NODE_ID;
+  return proxyNodeId(target.proxy_id);
+}
+
+function nodeIdToTarget(nodeId: string): Target | null {
+  if (nodeId === TARGET_DIRECT_NODE_ID) return { type: 'direct' };
+  if (nodeId === TARGET_BLOCK_NODE_ID) return { type: 'block' };
+  if (nodeId.startsWith('target:proxy:')) {
+    return { type: 'proxy', proxy_id: nodeId.slice('target:proxy:'.length) };
+  }
+  return null;
+}
+
+interface AppNodeData extends Record<string, unknown> {
+  app: AppEntry;
+  icon: string | null | undefined;
+  loopGuarded: boolean;
+  uiDir: 'rtl' | 'ltr';
+  onToggleChildren: (appId: string, next: boolean) => void;
+  onRemove: (appId: string) => void;
+}
+
+interface ProxyNodeData extends Record<string, unknown> {
+  proxy: Proxy;
+  health?: ProxyHealth;
+  testing: boolean;
+  connectedCount: number;
+  uiDir: 'rtl' | 'ltr';
+  onTest: (id: string) => void;
+  onEdit: (proxy: Proxy) => void;
+  onDelete: (proxy: Proxy) => void;
+}
+
+interface SpecialNodeData extends Record<string, unknown> {
+  kind: 'direct' | 'block';
+  connectedCount: number;
+  uiDir: 'rtl' | 'ltr';
+}
+
+type AppFlowNode = Node<AppNodeData, 'appNode'>;
+type ProxyFlowNode = Node<ProxyNodeData, 'proxyNode'>;
+type SpecialFlowNode = Node<SpecialNodeData, 'specialNode'>;
+type RouteNode = AppFlowNode | ProxyFlowNode | SpecialFlowNode;
+
+function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
+  const { t } = useTranslation();
+  const { app, icon, loopGuarded, uiDir, onToggleChildren, onRemove } = data;
+
+  return (
+    <div
+      dir={uiDir}
+      className="group relative w-[256px] rounded-2xl border border-slate-200 bg-white px-3.5 py-3 shadow-sm transition hover:border-blue-300 hover:shadow-md dark:border-slate-700/80 dark:bg-slate-900 dark:hover:border-blue-700"
+    >
+      <div className="flex items-start gap-2.5">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-slate-100 ring-1 ring-slate-200/80 dark:bg-slate-800 dark:ring-slate-700">
+          {icon ? (
+            <img src={icon} alt="" className="h-6 w-6 object-contain" />
+          ) : (
+            <AppWindow className="h-4.5 w-4.5 text-slate-500 dark:text-slate-400" />
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div
+            className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100"
+            title={app.display_name}
+          >
+            {app.display_name}
+          </div>
+          <div
+            dir="ltr"
+            className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+            title={app.exe_path}
+          >
+            {app.exe_path.split(/[\\/]/).pop()}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove(app.id);
+          }}
+          title={t('actions.delete')}
+          aria-label={t('actions.delete')}
+          className="nodrag rounded-lg p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 focus:opacity-100 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleChildren(app.id, !app.include_children);
+          }}
+          title={t('canvas.includeChildren')}
+          className={`nodrag inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium transition ${
+            app.include_children
+              ? 'bg-blue-50 text-blue-700 ring-1 ring-blue-200/80 dark:bg-blue-950/50 dark:text-blue-300 dark:ring-blue-900'
+              : 'bg-slate-100 text-slate-500 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-400'
+          }`}
+        >
+          <GitFork className="h-3 w-3" />
+          <span>{t('canvas.childrenShort')}</span>
+        </button>
+
+        {loopGuarded && (
+          <span
+            title={t('canvas.loopGuardTooltip')}
+            className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-900"
+          >
+            <AlertTriangle className="h-3 w-3" />
+            <span>Loop Guard</span>
+          </span>
+        )}
+      </div>
+
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!h-3.5 !w-3.5 !border-2 !border-white !bg-blue-600 dark:!border-slate-900"
+      />
+    </div>
+  );
+}
+
+function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
+  const { t } = useTranslation();
+  const { proxy, health, testing, connectedCount, uiDir, onTest, onEdit, onDelete } = data;
+
+  const healthBadge = (() => {
+    if (testing) {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          <span>{t('actions.testing')}</span>
+        </span>
+      );
+    }
+    if (!health || health.state === 'unknown') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+          <span className="h-2 w-2 rounded-full bg-slate-300 dark:bg-slate-600" />
+          <span>{t('health.unknown')}</span>
+        </span>
+      );
+    }
+    if (health.ok) {
+      const degraded = health.state === 'degraded';
+      return (
+        <span
+          className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+            degraded
+              ? 'text-amber-600 dark:text-amber-400'
+              : 'text-emerald-600 dark:text-emerald-400'
+          }`}
+        >
+          <CheckCircle2 className="h-3 w-3" />
+          <span>{t('health.ok', { ms: health.latency_ms ?? 0 })}</span>
+        </span>
+      );
+    }
+    return (
+      <span
+        title={health.error ?? undefined}
+        className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400"
+      >
+        <WifiOff className="h-3 w-3" />
+        <span>{t('health.down')}</span>
+      </span>
+    );
+  })();
+
+  return (
+    <div
+      dir={uiDir}
+      className="relative w-[276px] rounded-2xl border border-slate-200 bg-white px-3.5 py-3 shadow-sm transition hover:border-indigo-300 hover:shadow-md dark:border-slate-700/80 dark:bg-slate-900 dark:hover:border-indigo-700"
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!h-3.5 !w-3.5 !border-2 !border-white !bg-indigo-600 dark:!border-slate-900"
+      />
+
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
+            <Server className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {proxy.name}
+              </span>
+              {connectedCount > 0 && (
+                <span className="rounded-full bg-indigo-100 px-1.5 py-0.2 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                  {connectedCount}
+                </span>
+              )}
+            </div>
+            <div
+              dir="ltr"
+              className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400"
+            >
+              {proxy.kind.toUpperCase()} · {proxy.host}:{proxy.port}
+            </div>
+          </div>
+        </div>
+
+        <div className="nodrag flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onEdit(proxy);
+            }}
+            title={t('actions.edit')}
+            aria-label={t('actions.edit')}
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(proxy);
+            }}
+            title={t('actions.delete')}
+            aria-label={t('actions.delete')}
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2 dark:border-slate-800">
+        {healthBadge}
+        <button
+          type="button"
+          disabled={testing}
+          onClick={(e) => {
+            e.stopPropagation();
+            onTest(proxy.id);
+          }}
+          className="nodrag inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          <Zap className="h-3 w-3" />
+          <span>{t('actions.test')}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SpecialNodeCard({ data }: NodeProps<SpecialFlowNode>) {
+  const { t } = useTranslation();
+  const isBlock = data.kind === 'block';
+
+  return (
+    <div
+      dir={data.uiDir}
+      className={`relative w-[276px] rounded-2xl border px-3.5 py-3 shadow-sm ${
+        isBlock
+          ? 'border-rose-200 bg-rose-50/70 dark:border-rose-900/70 dark:bg-rose-950/30'
+          : 'border-slate-200 bg-slate-50/90 dark:border-slate-700/80 dark:bg-slate-900/90'
+      }`}
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        className={`!h-3.5 !w-3.5 !border-2 !border-white dark:!border-slate-900 ${
+          isBlock ? '!bg-rose-600' : '!bg-slate-500'
+        }`}
+      />
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <div
+            className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+              isBlock
+                ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/60 dark:text-rose-300'
+                : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+            }`}
+          >
+            {isBlock ? <Ban className="h-4 w-4" /> : <Globe className="h-4 w-4" />}
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {isBlock ? t('canvas.blockTitle') : t('canvas.directTitle')}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isBlock ? t('canvas.blockSubtitle') : t('canvas.directSubtitle')}
+            </div>
+          </div>
+        </div>
+        {data.connectedCount > 0 && (
+          <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700">
+            {data.connectedCount}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const NODE_TYPES: NodeTypes = {
+  appNode: AppNodeCard,
+  proxyNode: ProxyNodeCard,
+  specialNode: SpecialNodeCard,
+};
+
+interface CanvasInnerProps {
+  onOpenAddApps: () => void;
+  onOpenAddProxy: () => void;
+  onEditProxy: (proxy: Proxy) => void;
+  onDeleteProxy: (proxy: Proxy) => void;
+}
+
+function CanvasInner({
+  onOpenAddApps,
+  onOpenAddProxy,
+  onEditProxy,
+  onDeleteProxy,
+}: CanvasInnerProps) {
+  const { t, i18n } = useTranslation();
+  const uiDir: 'rtl' | 'ltr' = i18n.language === 'fa' ? 'rtl' : 'ltr';
+  const { fitView } = useReactFlow();
+
+  const config = useAppStore((s) => s.config);
+  const status = useAppStore((s) => s.status);
+  const iconCache = useAppStore((s) => s.iconCache);
+  const proxyHealth = useAppStore((s) => s.proxyHealth);
+  const testingProxyIds = useAppStore((s) => s.testingProxyIds);
+  const loopGuardExes = useAppStore((s) => s.loopGuardExes);
+  const activeAppTimestamps = useAppStore((s) => s.activeAppTimestamps);
+  const setAppTarget = useAppStore((s) => s.setAppTarget);
+  const setAppChildren = useAppStore((s) => s.setAppChildren);
+  const setAppPositions = useAppStore((s) => s.setAppPositions);
+  const removeApp = useAppStore((s) => s.removeApp);
+  const testProxy = useAppStore((s) => s.testProxy);
+
+  const [search, setSearch] = useState('');
+  const [nodes, setNodes, onNodesChange] = useNodesState<RouteNode>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const fittedOnce = useRef(false);
+
+  const filteredApps = useMemo(() => {
+    const apps = config?.apps ?? [];
+    const q = search.trim().toLowerCase();
+    if (!q) return apps;
+    return apps.filter(
+      (a) =>
+        a.display_name.toLowerCase().includes(q) || a.exe_path.toLowerCase().includes(q),
+    );
+  }, [config?.apps, search]);
+
+  const handleToggleChildren = useCallback(
+    (appId: string, next: boolean) => {
+      void setAppChildren(appId, next);
+    },
+    [setAppChildren],
+  );
+
+  const handleRemoveApp = useCallback(
+    (appId: string) => {
+      void removeApp(appId);
+    },
+    [removeApp],
+  );
+
+  const handleTestProxy = useCallback(
+    (id: string) => {
+      void testProxy(id);
+    },
+    [testProxy],
+  );
+
+  useEffect(() => {
+    if (!config) return;
+
+    const counts: Record<string, number> = {};
+    for (const app of config.apps) {
+      const tid = targetToNodeId(app.target);
+      counts[tid] = (counts[tid] ?? 0) + 1;
+    }
+
+    const nextNodes: RouteNode[] = [];
+
+    filteredApps.forEach((app, idx) => {
+      const pos = app.canvas ? { x: app.canvas[0], y: app.canvas[1] } : { x: 40, y: 40 + idx * 116 };
+      const key = getNormalizedExeKey(app.exe_path);
+      nextNodes.push({
+        id: appNodeId(app.id),
+        type: 'appNode',
+        position: pos,
+        data: {
+          app,
+          icon: iconCache[key],
+          loopGuarded: Boolean(loopGuardExes[key]),
+          uiDir,
+          onToggleChildren: handleToggleChildren,
+          onRemove: handleRemoveApp,
+        },
+      });
+    });
+
+    const rightX = 520;
+    let rightY = 40;
+    for (const proxy of config.proxies) {
+      const pid = proxyNodeId(proxy.id);
+      nextNodes.push({
+        id: pid,
+        type: 'proxyNode',
+        position: { x: rightX, y: rightY },
+        draggable: false,
+        data: {
+          proxy,
+          health: proxyHealth[proxy.id],
+          testing: Boolean(testingProxyIds[proxy.id]),
+          connectedCount: counts[pid] ?? 0,
+          uiDir,
+          onTest: handleTestProxy,
+          onEdit: onEditProxy,
+          onDelete: onDeleteProxy,
+        },
+      });
+      rightY += 126;
+    }
+
+    if (config.proxies.length > 0) {
+      rightY += 12;
+    }
+
+    nextNodes.push({
+      id: TARGET_DIRECT_NODE_ID,
+      type: 'specialNode',
+      position: { x: rightX, y: rightY },
+      draggable: false,
+      data: {
+        kind: 'direct',
+        connectedCount: counts[TARGET_DIRECT_NODE_ID] ?? 0,
+        uiDir,
+      },
+    });
+    rightY += 102;
+
+    nextNodes.push({
+      id: TARGET_BLOCK_NODE_ID,
+      type: 'specialNode',
+      position: { x: rightX, y: rightY },
+      draggable: false,
+      data: {
+        kind: 'block',
+        connectedCount: counts[TARGET_BLOCK_NODE_ID] ?? 0,
+        uiDir,
+      },
+    });
+
+    const running = status.state === 'running';
+    const now = Date.now();
+    const proxySet = new Set(config.proxies.map((p) => p.id));
+
+    const nextEdges: Edge[] = [];
+    for (const app of filteredApps) {
+      // Apps routed to Direct only show an edge if the user explicitly connected or keep Direct clean?
+      // Show edges for Proxy and Block clearly; Direct apps remain unconnected unless targeted to Proxy/Block
+      // (per spec 12.2: "An app with no edge is untouched (goes direct, no rule)").
+      if (app.target.type === 'direct') continue;
+      if (app.target.type === 'proxy' && !proxySet.has(app.target.proxy_id)) continue;
+
+      const isBlock = app.target.type === 'block';
+      const recentlyActive = now - (activeAppTimestamps[app.id] ?? 0) < 5000;
+      const stroke = isBlock ? '#e11d48' : '#2563eb';
+      nextEdges.push({
+        id: `edge:${app.id}`,
+        source: appNodeId(app.id),
+        target: targetToNodeId(app.target),
+        type: 'default',
+        animated: running && (!isBlock || recentlyActive),
+        style: {
+          stroke,
+          strokeWidth: recentlyActive ? 3 : 2.25,
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: stroke,
+          width: 18,
+          height: 18,
+        },
+      });
+    }
+
+    setNodes(nextNodes);
+    setEdges(nextEdges);
+
+    if (!fittedOnce.current && nextNodes.length > 0) {
+      fittedOnce.current = true;
+      window.setTimeout(() => {
+        void fitView({ padding: 0.22, maxZoom: 1.05, duration: 250 });
+      }, 40);
+    }
+  }, [
+    config,
+    filteredApps,
+    iconCache,
+    proxyHealth,
+    testingProxyIds,
+    loopGuardExes,
+    activeAppTimestamps,
+    status.state,
+    uiDir,
+    handleToggleChildren,
+    handleRemoveApp,
+    handleTestProxy,
+    onEditProxy,
+    onDeleteProxy,
+    setNodes,
+    setEdges,
+    fitView,
+  ]);
+
+  const handleConnect = useCallback(
+    (conn: Connection) => {
+      if (!conn.source || !conn.target) return;
+      if (!conn.source.startsWith('app:')) return;
+      const appId = conn.source.slice('app:'.length);
+      const target = nodeIdToTarget(conn.target);
+      if (!target) return;
+      // Connecting replaces the previous outgoing edge automatically.
+      void setAppTarget(appId, target);
+    },
+    [setAppTarget],
+  );
+
+  const handleEdgesDelete = useCallback(
+    (deleted: Edge[]) => {
+      for (const edge of deleted) {
+        if (edge.source.startsWith('app:')) {
+          const appId = edge.source.slice('app:'.length);
+          void setAppTarget(appId, { type: 'direct' });
+        }
+      }
+    },
+    [setAppTarget],
+  );
+
+  const handleNodeDragStop = useCallback<OnNodeDrag<RouteNode>>(
+    (_event, node) => {
+      if (node.type !== 'appNode') return;
+      const appId = node.id.slice('app:'.length);
+      void setAppPositions([{ app_id: appId, x: Math.round(node.position.x), y: Math.round(node.position.y) }]);
+    },
+    [setAppPositions],
+  );
+
+  const handleAutoLayout = useCallback(() => {
+    if (!config) return;
+    // Group apps by target order (each proxy in order, then Direct, then Block) to minimize edge crossings.
+    const targetRank = (target: Target): number => {
+      if (target.type === 'proxy') {
+        const idx = config.proxies.findIndex((p) => p.id === target.proxy_id);
+        return idx >= 0 ? idx : 900;
+      }
+      if (target.type === 'direct') return 1000;
+      return 1100;
+    };
+    const sorted = [...config.apps].sort((a, b) => {
+      const diff = targetRank(a.target) - targetRank(b.target);
+      return diff !== 0 ? diff : a.display_name.localeCompare(b.display_name);
+    });
+    const updates = sorted.map((app, idx) => ({
+      app_id: app.id,
+      x: 40,
+      y: 40 + idx * 116,
+    }));
+    void setAppPositions(updates).then(() => {
+      window.setTimeout(() => {
+        void fitView({ padding: 0.2, maxZoom: 1.05, duration: 300 });
+      }, 40);
+    });
+  }, [config, setAppPositions, fitView]);
+
+  const isEmpty = (config?.apps.length ?? 0) === 0 && (config?.proxies.length ?? 0) === 0;
+
+  return (
+    <div className="relative flex flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
+      {/* Sub-toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/80 px-4 py-2 backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenAddApps}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('actions.addApps')}</span>
+          </button>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 ltr:left-2.5 rtl:right-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t('canvas.searchApps')}
+              className="w-44 rounded-xl border border-slate-200 bg-white py-1.5 text-xs text-slate-900 placeholder-slate-400 outline-none transition focus:border-blue-500 ltr:pl-8 ltr:pr-2.5 rtl:pl-2.5 rtl:pr-8 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+        </div>
+
+        <div className="hidden text-[11px] text-slate-500 lg:block dark:text-slate-400">
+          {t('canvas.deleteEdgeHint')}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleAutoLayout}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            <span>{t('actions.autoLayout')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAddProxy}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('actions.addProxy')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* React Flow canvas is ALWAYS dir="ltr" so flow runs Left (Apps) -> Right (Proxies) */}
+      <div dir="ltr" className="relative flex-1">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={NODE_TYPES}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onConnect={handleConnect}
+          onEdgesDelete={handleEdgesDelete}
+          onNodeDragStop={handleNodeDragStop}
+          deleteKeyCode={['Backspace', 'Delete']}
+          minZoom={0.45}
+          maxZoom={1.5}
+          proOptions={{ hideAttribution: true }}
+        >
+          <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} color="#94a3b8" className="opacity-35" />
+          <Controls showInteractive={false} className="!rounded-xl !border-slate-200 !shadow-sm dark:!border-slate-700" />
+        </ReactFlow>
+
+        {/* First-run 3-step onboarding card */}
+        {isEmpty && (
+          <div
+            dir={uiDir}
+            className="pointer-events-none absolute inset-0 flex items-center justify-center p-6"
+          >
+            <div className="pointer-events-auto max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-6 shadow-xl backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+              <div className="text-base font-bold text-slate-900 dark:text-slate-100">
+                {t('canvas.emptyTitle')}
+              </div>
+              <ol className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                <li className="flex items-center gap-2">
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-blue-600 rtl:rotate-180" />
+                  <span>{t('canvas.emptyStep1')}</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-indigo-600 rtl:rotate-180" />
+                  <span>{t('canvas.emptyStep2')}</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-emerald-600 rtl:rotate-180" />
+                  <span>{t('canvas.emptyStep3')}</span>
+                </li>
+              </ol>
+              <div className="mt-5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenAddApps}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t('actions.addApps')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenAddProxy}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t('actions.addProxy')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function CanvasView(props: CanvasInnerProps) {
+  return (
+    <ReactFlowProvider>
+      <CanvasInner {...props} />
+    </ReactFlowProvider>
+  );
+}

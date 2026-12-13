@@ -1,0 +1,37 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  html[lang='fa'] {
+    font-family: 'Vazirmatn', 'Inter', system-ui, sans-serif;
+  }
+
+  html[lang='en'] {
+    font-family: 'Inter', 'Vazirmatn', system-ui, sans-serif;
+  }
+}
+
+.react-flow__controls button {
+  background-color: #ffffff;
+  color: #334155;
+  border-bottom-color: #e2e8f0;
+}
+
+.dark .react-flow__controls button {
+  background-color: #0f172a;
+  color: #cbd5e1;
+  border-bottom-color: #1e293b;
+}
+
+.dark .react-flow__controls button:hover {
+  background-color: #1e293b;
+}

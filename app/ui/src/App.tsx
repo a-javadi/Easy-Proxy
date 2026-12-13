@@ -1,0 +1,132 @@
+import { useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { AddAppsDialog } from './components/AddAppsDialog';
+import { Banners } from './components/Banners';
+import { CanvasView } from './components/CanvasView';
+import { DeleteProxyDialog } from './components/DeleteProxyDialog';
+import { ListView } from './components/ListView';
+import { Modal } from './components/Modal';
+import { ProxyDialog } from './components/ProxyDialog';
+import { SettingsDialog } from './components/SettingsDialog';
+import { TopBar } from './components/TopBar';
+import { useAppStore } from './store/useAppStore';
+import type { Proxy } from './types';
+
+export function App() {
+  const { t } = useTranslation();
+  const initialized = useAppStore((s) => s.initialized);
+  const viewMode = useAppStore((s) => s.viewMode);
+  const initialize = useAppStore((s) => s.initialize);
+  const stopEngine = useAppStore((s) => s.stopEngine);
+
+  const [addAppsOpen, setAddAppsOpen] = useState(false);
+  const [proxyDialogOpen, setProxyDialogOpen] = useState(false);
+  const [editingProxy, setEditingProxy] = useState<Proxy | null>(null);
+  const [deletingProxy, setDeletingProxy] = useState<Proxy | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    void initialize().then((unsub) => {
+      cleanup = unsub;
+    });
+    return () => {
+      cleanup?.();
+    };
+  }, [initialize]);
+
+  const handleOpenAddProxy = () => {
+    setEditingProxy(null);
+    setProxyDialogOpen(true);
+  };
+
+  const handleEditProxy = (proxy: Proxy) => {
+    setEditingProxy(proxy);
+    setProxyDialogOpen(true);
+  };
+
+  if (!initialized) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+        <Loader2 className="h-6 w-6 animate-spin" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <TopBar
+        onOpenSettings={() => setSettingsOpen(true)}
+        onRequestStop={() => setStopConfirmOpen(true)}
+      />
+      <Banners />
+
+      {viewMode === 'canvas' ? (
+        <CanvasView
+          onOpenAddApps={() => setAddAppsOpen(true)}
+          onOpenAddProxy={handleOpenAddProxy}
+          onEditProxy={handleEditProxy}
+          onDeleteProxy={(proxy) => setDeletingProxy(proxy)}
+        />
+      ) : (
+        <ListView
+          onOpenAddApps={() => setAddAppsOpen(true)}
+          onOpenAddProxy={handleOpenAddProxy}
+          onEditProxy={handleEditProxy}
+          onDeleteProxy={(proxy) => setDeletingProxy(proxy)}
+        />
+      )}
+
+      <AddAppsDialog open={addAppsOpen} onClose={() => setAddAppsOpen(false)} />
+
+      <ProxyDialog
+        open={proxyDialogOpen}
+        editingProxy={editingProxy}
+        onClose={() => {
+          setProxyDialogOpen(false);
+          setEditingProxy(null);
+        }}
+      />
+
+      <DeleteProxyDialog proxy={deletingProxy} onClose={() => setDeletingProxy(null)} />
+
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <Modal
+        open={stopConfirmOpen}
+        onClose={() => setStopConfirmOpen(false)}
+        title={t('stopConfirm.title')}
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setStopConfirmOpen(false)}
+              className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              {t('actions.cancel')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStopConfirmOpen(false);
+                void stopEngine();
+              }}
+              className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700"
+            >
+              {t('actions.confirmStop')}
+            </button>
+          </>
+        }
+      >
+        <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          {t('stopConfirm.message')}
+        </p>
+      </Modal>
+    </div>
+  );
+}
+
+export default App;

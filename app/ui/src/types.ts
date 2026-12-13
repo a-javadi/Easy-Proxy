@@ -1,0 +1,155 @@
+export type ProxyKind = 'socks5' | 'http';
+
+export interface Proxy {
+  id: string;
+  name: string;
+  kind: ProxyKind;
+  host: string;
+  port: number;
+  username?: string;
+  credential_key?: string;
+}
+
+export type Target =
+  | { type: 'direct' }
+  | { type: 'block' }
+  | { type: 'proxy'; proxy_id: string };
+
+export interface AppEntry {
+  id: string;
+  exe_path: string;
+  display_name: string;
+  include_children: boolean;
+  target: Target;
+  canvas?: [number, number];
+}
+
+export type Ipv6Policy = 'redirect' | 'block' | 'direct';
+export type DomainMode = 'auto' | 'ip_only';
+
+export interface Settings {
+  default_target: Target;
+  proxy_lan: boolean;
+  bypass_cidrs: string[];
+  block_quic_for_proxied: boolean;
+  ipv6_policy_for_proxied: Ipv6Policy;
+  domain_mode: DomainMode;
+  sniff_timeout_ms: number;
+  sniff_skip_ports: number[];
+  fail_closed: boolean;
+  start_engine_on_launch: boolean;
+  autostart_with_windows: boolean;
+  language: string;
+  theme: string;
+  test_url: string;
+}
+
+export interface Config {
+  version: number;
+  proxies: Proxy[];
+  apps: AppEntry[];
+  settings: Settings;
+}
+
+export type EngineStatus =
+  | { state: 'stopped' }
+  | { state: 'starting' }
+  | { state: 'running' }
+  | { state: 'error'; message: string };
+
+export type ProxyHealthState = 'unknown' | 'ok' | 'degraded' | 'down';
+
+export interface ProxyHealth {
+  state: ProxyHealthState;
+  ok: boolean;
+  latency_ms: number | null;
+  error: string | null;
+  checked_at: string;
+}
+
+export interface ProcessEntry {
+  exe_path: string;
+  display_name: string;
+  pids: number[];
+  is_system: boolean;
+}
+
+export type ConnState = 'opening' | 'active' | 'closed' | 'blocked' | 'failed';
+
+export interface ConnEvent {
+  id: number;
+  ts: string;
+  pid: number;
+  app_id: string | null;
+  exe: string;
+  dst: string;
+  domain: string | null;
+  target: Target;
+  state: ConnState;
+  bytes_up: number;
+  bytes_down: number;
+  error: string | null;
+}
+
+export interface StatsSnapshot {
+  active_flows: number;
+  total_connections: number;
+  total_blocked: number;
+  total_bytes_up: number;
+  total_bytes_down: number;
+}
+
+export interface BootstrapInfo {
+  config: Config;
+  status: EngineStatus;
+  elevated: boolean;
+  config_path: string;
+  recovery_notice: string | null;
+}
+
+export interface ProxyInput {
+  name: string;
+  kind: ProxyKind;
+  host: string;
+  port: number;
+  username?: string | null;
+  password?: string | null;
+}
+
+export type DeleteProxyMode = 'remove_edges' | 'block_apps';
+
+export interface ParsedProxyInfo {
+  kind: ProxyKind;
+  host: string;
+  port: number;
+  username: string | null;
+  password: string | null;
+  suggested_name: string;
+}
+
+export interface AddAppInput {
+  exe_path: string;
+  display_name?: string | null;
+}
+
+export interface AppPositionUpdate {
+  app_id: string;
+  x: number;
+  y: number;
+}
+
+export interface CommandError {
+  code: string;
+  message: string;
+}
+
+export function isCommandError(err: unknown): err is CommandError {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    'message' in err &&
+    typeof (err as CommandError).code === 'string' &&
+    typeof (err as CommandError).message === 'string'
+  );
+}

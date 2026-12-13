@@ -25,6 +25,18 @@ pub fn find_local_tcp_listener_pids(_ports: &[u16]) -> HashSet<u32> {
     HashSet::new()
 }
 
+pub fn is_elevated() -> bool {
+    false
+}
+
+pub fn resolve_exe_display_name(exe_path: &str) -> String {
+    crate::fallback_display_name(exe_path)
+}
+
+pub fn extract_exe_icon_data_url(_exe_path: &str) -> Option<String> {
+    None
+}
+
 pub struct ProcessMonitor;
 
 impl ProcessMonitor {
