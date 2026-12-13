@@ -1,6 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "AppRoute",
+  "mainBinaryName": "AppRoute",
   "version": "0.1.0",
   "identifier": "dev.approute.app",
   "build": {
@@ -27,13 +28,29 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
     "targets": ["nsis"],
+    "publisher": "AppRoute",
+    "shortDescription": "Per-application outbound TCP proxy router for Windows",
+    "copyright": "MIT OR Apache-2.0",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "./nsis/hooks.nsh",
+        "displayLanguageSelector": false,
+        "languages": ["English", "Farsi"],
+        "compression": "lzma"
+      }
+    }
   }
 }
