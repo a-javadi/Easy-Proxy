@@ -218,6 +218,15 @@
     "UNSUPPORTED_OS": "This feature is only supported on Windows.",
     "AUTOSTART_FAILED": "Could not update the Windows startup scheduled task.",
     "FIREWALL_RULE_FAILED": "Could not update the Windows Firewall rule. Ensure AppRoute is running as Administrator.",
+    "INVALID_CONFIG_FILE": "The selected file is not a valid AppRoute configuration.",
+    "UNSUPPORTED_CONFIG_VERSION": "The configuration file version is not supported by this version of AppRoute.",
+    "CONFIG_IMPORT_FAILED": "Could not import the selected configuration file.",
+    "CONFIG_EXPORT_FAILED": "Could not export the configuration file.",
+    "INVALID_EXE_PATH": "The selected executable path is invalid.",
+    "PROCESS_LIST_FAILED": "Could not list running Windows processes.",
+    "ICON_EXTRACT_FAILED": "Could not extract the application icon.",
+    "DIALOG_CANCELLED": "File selection was cancelled.",
+    "RELAUNCH_FAILED": "Could not relaunch AppRoute with Administrator privileges.",
     "IMPORT_CONFIG_INVALID": "The selected file is not a valid AppRoute configuration.",
     "OPEN_LOGS_FAILED": "Could not open the logs folder.",
     "GENERIC": "Operation failed: {{message}}"
@@ -225,6 +234,7 @@
   "health": {
     "ok": "{{ms}} ms",
     "degraded": "{{ms}} ms",
+    "slow": "Slow",
     "down": "Offline",
     "unknown": "Untested",
     "okTooltip": "Healthy ({{ms}} ms)",

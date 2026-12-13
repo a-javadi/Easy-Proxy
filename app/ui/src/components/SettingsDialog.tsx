@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/useAppStore';
-import { isCommandError, type DomainMode, type Ipv6Policy } from '../types';
+import { isCommandError, type Config, type DomainMode, type Ipv6Policy } from '../types';
 import { Modal } from './Modal';
 
 interface SettingsDialogProps {
@@ -57,17 +57,10 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const [autostartError, setAutostartError] = useState<string | null>(null);
   const [backupBusy, setBackupBusy] = useState<'export' | 'import' | 'logs' | null>(null);
   const [backupNotice, setBackupNotice] = useState<FeedbackNotice | null>(null);
+  const wasOpenRef = useRef(false);
 
-  useEffect(() => {
-    if (!open) return;
-    setErrorMsg(null);
-    setAutostartError(null);
-    setBackupNotice(null);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || !config) return;
-    const s = config.settings;
+  const syncDraftFromConfig = useCallback((cfg: Config) => {
+    const s = cfg.settings;
     setLanguage(s.language);
     setTheme(s.theme);
     setStartOnLaunch(s.start_engine_on_launch);
@@ -80,7 +73,20 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     setDomainMode(s.domain_mode);
     setTestUrl(s.test_url);
     setBypassText(s.bypass_cidrs.join('\n'));
-  }, [open, config]);
+  }, []);
+
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!open || wasOpen) return;
+
+    setErrorMsg(null);
+    setAutostartError(null);
+    setBackupNotice(null);
+    if (config) {
+      syncDraftFromConfig(config);
+    }
+  }, [open, config, syncDraftFromConfig]);
 
   const formatError = (err: unknown): string => {
     if (isCommandError(err)) {
@@ -122,6 +128,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     try {
       const imported = await importConfigDialog();
       if (imported) {
+        syncDraftFromConfig(imported);
         setBackupNotice({ kind: 'success', text: t('settings.importSuccess') });
       }
     } catch (err) {

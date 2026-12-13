@@ -218,6 +218,15 @@
     "UNSUPPORTED_OS": "این قابلیت فقط در سیستم‌عامل ویندوز پشتیبانی می‌شود.",
     "AUTOSTART_FAILED": "بروزرسانی وظیفه اجرای خودکار ویندوز با خطا مواجه شد.",
     "FIREWALL_RULE_FAILED": "افزودن قانون فایروال ویندوز ناموفق بود. از اجرای برنامه با دسترسی Administrator مطمئن شوید.",
+    "INVALID_CONFIG_FILE": "فایل انتخاب‌شده یک تنظیمات معتبر AppRoute نیست.",
+    "UNSUPPORTED_CONFIG_VERSION": "نسخه فایل تنظیمات توسط این نسخه از AppRoute پشتیبانی نمی‌شود.",
+    "CONFIG_IMPORT_FAILED": "ورود فایل تنظیمات انتخاب‌شده با خطا مواجه شد.",
+    "CONFIG_EXPORT_FAILED": "ذخیره فایل خروجی تنظیمات با خطا مواجه شد.",
+    "INVALID_EXE_PATH": "مسیر فایل اجرایی انتخاب‌شده معتبر نیست.",
+    "PROCESS_LIST_FAILED": "دریافت فهرست پردازش‌های در حال اجرای ویندوز ناموفق بود.",
+    "ICON_EXTRACT_FAILED": "استخراج آیکون برنامه ناموفق بود.",
+    "DIALOG_CANCELLED": "انتخاب فایل لغو شد.",
+    "RELAUNCH_FAILED": "اجرای مجدد AppRoute با دسترسی Administrator ناموفق بود.",
     "IMPORT_CONFIG_INVALID": "فایل انتخاب‌شده یک تنظیمات معتبر AppRoute نیست.",
     "OPEN_LOGS_FAILED": "باز کردن پوشه لاگ‌ها با خطا مواجه شد.",
     "GENERIC": "خطا در انجام عملیات: {{message}}"
@@ -225,6 +234,7 @@
   "health": {
     "ok": "{{ms}} ms",
     "degraded": "{{ms}} ms",
+    "slow": "کند",
     "down": "قطع",
     "unknown": "تست‌نشده",
     "okTooltip": "سالم ({{ms}} میلی‌ثانیه)",
