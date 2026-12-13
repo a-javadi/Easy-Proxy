@@ -20,7 +20,7 @@ import {
   type Target,
 } from '../types';
 
-export type BannerKind = 'error' | 'warning' | 'info';
+export type BannerKind = 'error' | 'warning' | 'info' | 'success';
 
 export interface AppBanner {
   id: string;
@@ -31,19 +31,27 @@ export interface AppBanner {
 
 export type ViewMode = 'canvas' | 'list';
 
+const MAX_CONNECTIONS = 5000;
+const HIGHLIGHT_DURATION_MS = 3200;
+
 interface AppStore {
   initialized: boolean;
   config: Config | null;
   status: EngineStatus;
   elevated: boolean;
   configPath: string;
+  logsDir: string;
+  autostartEnabled: boolean;
   busyEngine: boolean;
   viewMode: ViewMode;
   iconCache: Record<string, string | null>;
   proxyHealth: Record<string, ProxyHealth>;
   testingProxyIds: Record<string, boolean>;
+  testingAllProxies: boolean;
   stats: StatsSnapshot | null;
   recentConnections: ConnEvent[];
+  connectionsPaused: boolean;
+  highlightedAppId: string | null;
   activeAppTimestamps: Record<string, number>;
   loopGuardExes: Record<string, boolean>;
   banners: AppBanner[];
@@ -55,9 +63,14 @@ interface AppStore {
   clearError: () => void;
   ensureIcon: (exePath: string) => void;
 
+  setConnectionsPaused: (paused: boolean) => void;
+  clearConnections: () => void;
+  highlightApp: (appId: string | null) => void;
+
   startEngine: () => Promise<void>;
   stopEngine: () => Promise<void>;
   restartAsAdmin: () => Promise<void>;
+  ensureFirewallRule: () => Promise<void>;
 
   addApps: (entries: AddAppInput[]) => Promise<void>;
   removeApp: (appId: string) => Promise<void>;
@@ -69,14 +82,80 @@ interface AppStore {
   updateProxy: (id: string, input: ProxyInput) => Promise<void>;
   deleteProxy: (id: string, mode: DeleteProxyMode) => Promise<void>;
   testProxy: (id: string) => Promise<ProxyHealth | null>;
+  testAllProxies: () => Promise<Record<string, ProxyHealth> | null>;
 
   updateSettings: (partial: Partial<Settings>) => Promise<void>;
+  setAutostartEnabled: (enabled: boolean) => Promise<void>;
+  openLogsFolder: () => Promise<void>;
+  exportConfigDialog: () => Promise<boolean>;
+  importConfigDialog: () => Promise<Config | null>;
 }
 
 const inflightIcons = new Set<string>();
 
+// O(1) index tracking for the 5,000-row chronological connection ring buffer.
+const connSlotMap = new Map<number, number>();
+let connBaseSlot = 0;
+let highlightTimer: number | null = null;
+
 function normalizeKey(exePath: string): string {
   return exePath.replace(/\//g, '\\').toLowerCase();
+}
+
+function normalizeConfig(cfg: Config): Config {
+  return {
+    ...cfg,
+    settings: {
+      ...cfg.settings,
+      minimize_to_tray: cfg.settings.minimize_to_tray ?? true,
+      health_check_interval_secs: cfg.settings.health_check_interval_secs ?? 60,
+    },
+  };
+}
+
+function mergeConnEvent(prev: ConnEvent, next: ConnEvent): ConnEvent {
+  return {
+    ...next,
+    ts: prev.ts || next.ts,
+    domain: next.domain ?? prev.domain,
+    app_id: next.app_id ?? prev.app_id,
+    exe: next.exe || prev.exe,
+    bytes_up: Math.max(prev.bytes_up, next.bytes_up),
+    bytes_down: Math.max(prev.bytes_down, next.bytes_down),
+    error: next.error ?? prev.error,
+  };
+}
+
+function applyConnectionsBatch(prev: ConnEvent[], batch: ConnEvent[]): ConnEvent[] {
+  const next = prev.slice();
+
+  for (const ev of batch) {
+    const slot = connSlotMap.get(ev.id);
+    if (slot !== undefined) {
+      const idx = slot - connBaseSlot;
+      if (idx >= 0 && idx < next.length && next[idx].id === ev.id) {
+        next[idx] = mergeConnEvent(next[idx], ev);
+        continue;
+      }
+    }
+    const newSlot = connBaseSlot + next.length;
+    connSlotMap.set(ev.id, newSlot);
+    next.push(ev);
+  }
+
+  if (next.length > MAX_CONNECTIONS) {
+    const excess = next.length - MAX_CONNECTIONS;
+    for (let i = 0; i < excess; i++) {
+      const evicted = next[i];
+      if (connSlotMap.get(evicted.id) === connBaseSlot + i) {
+        connSlotMap.delete(evicted.id);
+      }
+    }
+    connBaseSlot += excess;
+    return next.slice(excess);
+  }
+
+  return next;
 }
 
 function extractError(err: unknown): { code: string; message: string } {
@@ -94,30 +173,53 @@ function pushUniqueBanner(list: AppBanner[], next: AppBanner): AppBanner[] {
   return [next, ...filtered].slice(0, 6);
 }
 
+function classifyEngineErrorCode(code: string, message: string): string {
+  if (code === 'DRIVER_LOAD_FAILED' || code === 'WATCHDOG_FIRED') {
+    return code;
+  }
+  const lower = message.toLowerCase();
+  if (lower.includes('watchdog')) {
+    return 'WATCHDOG_FIRED';
+  }
+  if (lower.includes('windivert') || lower.includes('driver')) {
+    return 'DRIVER_LOAD_FAILED';
+  }
+  return code || 'ENGINE_ERROR';
+}
+
 export const useAppStore = create<AppStore>((set, get) => ({
   initialized: false,
   config: null,
   status: { state: 'stopped' },
   elevated: true,
   configPath: '',
+  logsDir: '',
+  autostartEnabled: false,
   busyEngine: false,
   viewMode: 'canvas',
   iconCache: {},
   proxyHealth: {},
   testingProxyIds: {},
+  testingAllProxies: false,
   stats: null,
   recentConnections: [],
+  connectionsPaused: false,
+  highlightedAppId: null,
   activeAppTimestamps: {},
   loopGuardExes: {},
   banners: [],
   lastError: null,
 
   async initialize() {
+    connSlotMap.clear();
+    connBaseSlot = 0;
+
     const boot = await api.getBootstrap();
-    const lang = resolveEffectiveLanguage(boot.config.settings.language);
+    const config = normalizeConfig(boot.config);
+    const lang = resolveEffectiveLanguage(config.settings.language);
     await i18n.changeLanguage(lang);
     applyDocumentLanguage(lang);
-    applyDocumentTheme(boot.config.settings.theme);
+    applyDocumentTheme(config.settings.theme);
 
     const initialBanners: AppBanner[] = [];
     if (boot.recovery_notice === 'CONFIG_RECOVERED_FROM_BACKUP') {
@@ -138,14 +240,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
     set({
       initialized: true,
-      config: boot.config,
+      config,
       status: boot.status,
       elevated: boot.elevated,
       configPath: boot.config_path,
+      logsDir: boot.logs_dir ?? '',
+      autostartEnabled: boot.autostart_enabled ?? config.settings.autostart_with_windows ?? false,
+      proxyHealth: boot.proxy_health ?? {},
       banners: initialBanners,
     });
 
-    for (const app of boot.config.apps) {
+    for (const app of config.apps) {
       get().ensureIcon(app.exe_path);
     }
 
@@ -154,12 +259,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
         set((s) => {
           let banners = s.banners;
           if (status.state === 'error') {
+            const code = classifyEngineErrorCode('ENGINE_ERROR', status.message);
+            const id = code === 'WATCHDOG_FIRED' ? 'watchdog' : 'engine-error';
             banners = pushUniqueBanner(banners, {
-              id: 'engine-error',
+              id,
               kind: 'error',
-              code: status.message.toLowerCase().includes('windivert')
-                ? 'DRIVER_LOAD_FAILED'
-                : 'ENGINE_ERROR',
+              code,
               message: status.message,
             });
           } else if (status.state === 'running') {
@@ -172,15 +277,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
         if (batch.length === 0) return;
         const now = Date.now();
         set((s) => {
-          const nextActive = { ...s.activeAppTimestamps };
+          let activeChanged = false;
+          let nextActive = s.activeAppTimestamps;
           for (const ev of batch) {
             if (ev.app_id) {
+              if (!activeChanged) {
+                nextActive = { ...s.activeAppTimestamps };
+                activeChanged = true;
+              }
               nextActive[ev.app_id] = now;
             }
           }
-          const combined = [...batch.slice().reverse(), ...s.recentConnections].slice(0, 200);
+
+          if (s.connectionsPaused) {
+            return activeChanged ? { activeAppTimestamps: nextActive } : {};
+          }
+
+          const nextConnections = applyConnectionsBatch(s.recentConnections, batch);
           return {
-            recentConnections: combined,
+            recentConnections: nextConnections,
             activeAppTimestamps: nextActive,
           };
         });
@@ -214,7 +329,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
               message: msg,
             });
           } else if (lower.includes('loop guard')) {
-            // Flag any configured app whose exe path appears in the warning message.
             for (const app of s.config?.apps ?? []) {
               const norm = normalizeKey(app.exe_path);
               const file = norm.split('\\').pop() ?? norm;
@@ -253,6 +367,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   clearError: () => set({ lastError: null }),
 
   ensureIcon: (exePath) => {
+    if (!exePath) return;
     const key = normalizeKey(exePath);
     const { iconCache } = get();
     if (key in iconCache || inflightIcons.has(key)) return;
@@ -270,6 +385,28 @@ export const useAppStore = create<AppStore>((set, get) => ({
       });
   },
 
+  setConnectionsPaused: (connectionsPaused) => set({ connectionsPaused }),
+
+  clearConnections: () => {
+    connSlotMap.clear();
+    connBaseSlot = 0;
+    set({ recentConnections: [] });
+  },
+
+  highlightApp: (appId) => {
+    if (highlightTimer !== null) {
+      window.clearTimeout(highlightTimer);
+      highlightTimer = null;
+    }
+    set({ highlightedAppId: appId });
+    if (appId !== null) {
+      highlightTimer = window.setTimeout(() => {
+        highlightTimer = null;
+        set((s) => (s.highlightedAppId === appId ? { highlightedAppId: null } : s));
+      }, HIGHLIGHT_DURATION_MS);
+    }
+  },
+
   async startEngine() {
     set({ busyEngine: true, lastError: null });
     try {
@@ -280,12 +417,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }));
     } catch (err) {
       const parsed = extractError(err);
+      const code = classifyEngineErrorCode(parsed.code, parsed.message);
+      const id = code === 'WATCHDOG_FIRED' ? 'watchdog' : 'engine-error';
       set((s) => ({
         lastError: parsed,
         banners: pushUniqueBanner(s.banners, {
-          id: 'engine-error',
+          id,
           kind: 'error',
-          code: parsed.code,
+          code,
           message: parsed.message,
         }),
       }));
@@ -314,9 +453,30 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
+  async ensureFirewallRule() {
+    try {
+      await api.ensureFirewallRule();
+      set((s) => {
+        const withoutFirewall = s.banners.filter((b) => b.id !== 'firewall-suspect');
+        return {
+          lastError: null,
+          banners: pushUniqueBanner(withoutFirewall, {
+            id: 'firewall-allowed',
+            kind: 'success',
+            code: 'FIREWALL_ALLOWED',
+            message: '',
+          }),
+        };
+      });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    }
+  },
+
   async addApps(entries) {
     try {
-      const config = await api.addApps(entries);
+      const config = normalizeConfig(await api.addApps(entries));
       set({ config, lastError: null });
       for (const app of config.apps) {
         get().ensureIcon(app.exe_path);
@@ -329,7 +489,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   async removeApp(appId) {
     try {
-      const config = await api.removeApp(appId);
+      const config = normalizeConfig(await api.removeApp(appId));
       set({ config, lastError: null });
     } catch (err) {
       set({ lastError: extractError(err) });
@@ -337,7 +497,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   async setAppTarget(appId, target) {
-    // Optimistic update for snappy edge dragging on the canvas.
     const prev = get().config;
     if (prev) {
       set({
@@ -348,7 +507,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       });
     }
     try {
-      const config = await api.setAppTarget(appId, target);
+      const config = normalizeConfig(await api.setAppTarget(appId, target));
       set({ config, lastError: null });
     } catch (err) {
       set({ config: prev, lastError: extractError(err) });
@@ -357,7 +516,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   async setAppChildren(appId, includeChildren) {
     try {
-      const config = await api.setAppChildren(appId, includeChildren);
+      const config = normalizeConfig(await api.setAppChildren(appId, includeChildren));
       set({ config, lastError: null });
     } catch (err) {
       set({ lastError: extractError(err) });
@@ -367,7 +526,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   async setAppPositions(positions) {
     if (positions.length === 0) return;
     try {
-      const config = await api.setAppPositions(positions);
+      const config = normalizeConfig(await api.setAppPositions(positions));
       set({ config });
     } catch (err) {
       set({ lastError: extractError(err) });
@@ -376,7 +535,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   async addProxy(input) {
     try {
-      const config = await api.addProxy(input);
+      const config = normalizeConfig(await api.addProxy(input));
       set({ config, lastError: null });
     } catch (err) {
       set({ lastError: extractError(err) });
@@ -386,7 +545,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   async updateProxy(id, input) {
     try {
-      const config = await api.updateProxy(id, input);
+      const config = normalizeConfig(await api.updateProxy(id, input));
       set({ config, lastError: null });
     } catch (err) {
       set({ lastError: extractError(err) });
@@ -396,7 +555,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   async deleteProxy(id, mode) {
     try {
-      const config = await api.deleteProxy(id, mode);
+      const config = normalizeConfig(await api.deleteProxy(id, mode));
       set((s) => {
         const nextHealth = { ...s.proxyHealth };
         delete nextHealth[id];
@@ -423,6 +582,40 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
+  async testAllProxies() {
+    const proxies = get().config?.proxies ?? [];
+    if (proxies.length === 0) return {};
+
+    const allTesting: Record<string, boolean> = {};
+    for (const p of proxies) {
+      allTesting[p.id] = true;
+    }
+    set((s) => ({
+      testingAllProxies: true,
+      testingProxyIds: { ...s.testingProxyIds, ...allTesting },
+    }));
+
+    try {
+      const results = await api.testAllProxies();
+      set((s) => ({
+        proxyHealth: { ...s.proxyHealth, ...results },
+        lastError: null,
+      }));
+      return results;
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      return null;
+    } finally {
+      set((s) => {
+        const cleared = { ...s.testingProxyIds };
+        for (const p of proxies) {
+          cleared[p.id] = false;
+        }
+        return { testingAllProxies: false, testingProxyIds: cleared };
+      });
+    }
+  },
+
   async updateSettings(partial) {
     const current = get().config;
     if (!current) return;
@@ -434,7 +627,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       },
     };
     try {
-      const saved = await api.saveConfig(nextConfig);
+      const saved = normalizeConfig(await api.saveConfig(nextConfig));
       set({ config: saved, lastError: null });
       if (partial.language !== undefined) {
         const lang = resolveEffectiveLanguage(saved.settings.language);
@@ -444,6 +637,81 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (partial.theme !== undefined) {
         applyDocumentTheme(saved.settings.theme);
       }
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    }
+  },
+
+  async setAutostartEnabled(enabled) {
+    try {
+      const saved = normalizeConfig(await api.setAutostartEnabled(enabled));
+      set({
+        config: saved,
+        autostartEnabled: enabled,
+        lastError: null,
+      });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    }
+  },
+
+  async openLogsFolder() {
+    try {
+      await api.openLogsFolder();
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    }
+  },
+
+  async exportConfigDialog() {
+    try {
+      return await api.exportConfigDialog();
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    }
+  },
+
+  async importConfigDialog() {
+    try {
+      const imported = await api.importConfigDialog();
+      if (!imported) return null;
+      const normalized = normalizeConfig(imported);
+      const lang = resolveEffectiveLanguage(normalized.settings.language);
+      await i18n.changeLanguage(lang);
+      applyDocumentLanguage(lang);
+      applyDocumentTheme(normalized.settings.theme);
+
+      const proxyIds = new Set(normalized.proxies.map((p) => p.id));
+      let refreshedHealth: Record<string, ProxyHealth> | null = null;
+      try {
+        refreshedHealth = await api.getProxyHealthMap();
+      } catch {
+        refreshedHealth = null;
+      }
+
+      set((s) => {
+        const nextHealth: Record<string, ProxyHealth> = {};
+        const sourceHealth = refreshedHealth ?? s.proxyHealth;
+        for (const [id, health] of Object.entries(sourceHealth)) {
+          if (proxyIds.has(id)) {
+            nextHealth[id] = health;
+          }
+        }
+        return {
+          config: normalized,
+          proxyHealth: nextHealth,
+          lastError: null,
+        };
+      });
+
+      for (const app of normalized.apps) {
+        get().ensureIcon(app.exe_path);
+      }
+      return normalized;
     } catch (err) {
       set({ lastError: extractError(err) });
       throw err;

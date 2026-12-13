@@ -39,6 +39,8 @@ export interface Settings {
   fail_closed: boolean;
   start_engine_on_launch: boolean;
   autostart_with_windows: boolean;
+  minimize_to_tray?: boolean;
+  health_check_interval_secs?: number;
   language: string;
   theme: string;
   test_url: string;
@@ -105,6 +107,9 @@ export interface BootstrapInfo {
   elevated: boolean;
   config_path: string;
   recovery_notice: string | null;
+  logs_dir: string;
+  autostart_enabled: boolean;
+  proxy_health: Record<string, ProxyHealth>;
 }
 
 export interface ProxyInput {

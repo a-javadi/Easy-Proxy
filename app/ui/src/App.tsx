@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { AddAppsDialog } from './components/AddAppsDialog';
 import { Banners } from './components/Banners';
 import { CanvasView } from './components/CanvasView';
+import { ConnectionsDrawer } from './components/ConnectionsDrawer';
 import { DeleteProxyDialog } from './components/DeleteProxyDialog';
 import { ListView } from './components/ListView';
 import { Modal } from './components/Modal';
@@ -78,6 +79,8 @@ export function App() {
           onDeleteProxy={(proxy) => setDeletingProxy(proxy)}
         />
       )}
+
+      <ConnectionsDrawer />
 
       <AddAppsDialog open={addAppsOpen} onClose={() => setAddAppsOpen(false)} />
 
