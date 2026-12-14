@@ -1,0 +1,39 @@
+[package]
+name = "pb-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Privileged Easy-Proxy Windows service, elevated helper, and DACL-secured Named Pipe IPC"
+
+[lib]
+name = "pb_service"
+path = "src/lib.rs"
+
+[[bin]]
+name = "easy-proxy-service"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+arc-swap.workspace = true
+chrono.workspace = true
+clap.workspace = true
+dashmap.workspace = true
+directories.workspace = true
+pb-core = { path = "../pb-core" }
+pb-intercept = { path = "../pb-intercept" }
+pb-procinfo = { path = "../pb-procinfo" }
+pb-proxy = { path = "../pb-proxy" }
+pb-relay = { path = "../pb-relay" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
