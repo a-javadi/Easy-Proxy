@@ -429,7 +429,8 @@ fn network_worker_loop(
 
     let mut pkt_buf = vec![0u8; BATCH_MAX * WINDIVERT_MTU_MAX];
     let mut addrs = [WinDivertAddress::default(); BATCH_MAX];
-    let mut out_buf = Vec::with_capacity(BATCH_MAX * 2048);
+    // Pre-size to the maximum possible batch footprint so the hot path never reallocates `out_buf`.
+    let mut out_buf = Vec::with_capacity(BATCH_MAX * WINDIVERT_MTU_MAX);
     let mut out_addrs = Vec::with_capacity(BATCH_MAX);
 
     while !shared.stop_flag.load(Ordering::Acquire) {
@@ -469,7 +470,7 @@ fn network_worker_loop(
 
         let mut all_untouched = true;
         let mut offset = 0usize;
-        let mut slices: [(usize, usize); BATCH_MAX] = [(0, 0); BATCH_MAX];
+        let mut slices: [(usize, usize, bool); BATCH_MAX] = [(0, 0, false); BATCH_MAX];
         let mut valid_count = 0usize;
 
         for slot in slices.iter_mut().take(count) {
@@ -487,9 +488,10 @@ fn network_worker_loop(
                     }
                 }
             };
-            *slot = (offset, pkt_len);
+            let needs = packet_needs_handling(&shared, &pkt_buf[offset..offset + pkt_len]);
+            *slot = (offset, pkt_len, needs);
             valid_count += 1;
-            if packet_needs_handling(&shared, &pkt_buf[offset..offset + pkt_len]) {
+            if needs {
                 all_untouched = false;
             }
             offset += pkt_len;
@@ -509,9 +511,14 @@ fn network_worker_loop(
 
         out_buf.clear();
         out_addrs.clear();
-        for (i, &(start_off, len)) in slices.iter().take(valid_count).enumerate() {
+        for (i, &(start_off, len, needs)) in slices.iter().take(valid_count).enumerate() {
             let pkt = &mut pkt_buf[start_off..start_off + len];
             let mut addr = addrs[i];
+            if !needs {
+                out_buf.extend_from_slice(pkt);
+                out_addrs.push(addr);
+                continue;
+            }
             match process_outbound_packet(&shared, pkt, &mut addr) {
                 PacketOutcome::SendUnchanged => {
                     out_buf.extend_from_slice(pkt);
@@ -579,7 +586,7 @@ fn packet_needs_handling(shared: &Shared, pkt: &[u8]) -> bool {
         return meta.is_syn_only();
     }
     if let Some(udp) = parse_ip_udp(pkt) {
-        return udp.dst_port == 443;
+        return udp.dst_port == 443 && shared.live_config.load().settings.block_quic_for_proxied;
     }
     false
 }
@@ -589,33 +596,31 @@ fn process_outbound_packet(
     pkt: &mut [u8],
     addr: &mut WinDivertAddress,
 ) -> PacketOutcome {
-    // 1. Handle UDP/443 (QUIC blocking for proxied/blocked apps)
-    if let Some(udp) = parse_ip_udp(pkt) {
-        if udp.dst_port == 443 && shared.live_config.load().settings.block_quic_for_proxied {
-            let key = SocketPidKey {
-                local_port: udp.src_port,
-                remote_ip: udp.dst_ip,
-                remote_port: 443,
-                proto: IPPROTO_UDP,
-            };
-            if let Some(entry) = shared.pid_map.get(&key) {
-                let pid = entry.value().0;
-                let decision = shared.decider.decide(&NewConn {
-                    pid,
-                    src: SocketAddr::new(udp.src_ip, udp.src_port),
-                    dst: SocketAddr::new(udp.dst_ip, udp.dst_port),
-                });
-                if !matches!(decision, Decision::Direct) {
-                    shared.quic_dropped.fetch_add(1, Ordering::Relaxed);
-                    return PacketOutcome::DropOrParked;
+    // 1. Handle TCP (IPv4 & IPv6) first since TCP dominates filtered traffic.
+    let Some(meta) = parse_ip_tcp(pkt) else {
+        // 2. Handle UDP/443 (QUIC blocking for proxied/blocked apps)
+        if let Some(udp) = parse_ip_udp(pkt) {
+            if udp.dst_port == 443 && shared.live_config.load().settings.block_quic_for_proxied {
+                let key = SocketPidKey {
+                    local_port: udp.src_port,
+                    remote_ip: udp.dst_ip,
+                    remote_port: 443,
+                    proto: IPPROTO_UDP,
+                };
+                if let Some(entry) = shared.pid_map.get(&key) {
+                    let pid = entry.value().0;
+                    let decision = shared.decider.decide(&NewConn {
+                        pid,
+                        src: SocketAddr::new(udp.src_ip, udp.src_port),
+                        dst: SocketAddr::new(udp.dst_ip, udp.dst_port),
+                    });
+                    if !matches!(decision, Decision::Direct) {
+                        shared.quic_dropped.fetch_add(1, Ordering::Relaxed);
+                        return PacketOutcome::DropOrParked;
+                    }
                 }
             }
         }
-        return PacketOutcome::SendUnchanged;
-    }
-
-    // 2. Handle TCP (IPv4 & IPv6)
-    let Some(meta) = parse_ip_tcp(pkt) else {
         return PacketOutcome::SendUnchanged;
     };
     let now_ms = shared.flows.now_ms();
@@ -662,8 +667,8 @@ fn process_outbound_packet(
             }
         } else {
             warn!(
-                src = %format!("{}:{}", meta.src_ip, meta.src_port),
-                dst = %format!("{}:{}", meta.dst_ip, meta.dst_port),
+                src = %SocketAddr::new(meta.src_ip, meta.src_port),
+                dst = %SocketAddr::new(meta.dst_ip, meta.dst_port),
                 flags = meta.flags,
                 "RELAY packet missed FlowTable by_relay_peer"
             );
@@ -739,20 +744,20 @@ fn apply_syn_decision(
         dst: SocketAddr::new(meta.dst_ip, meta.dst_port),
     };
     let decision = shared.decider.decide(&conn);
-    let exe = shared
-        .tracker
-        .lookup(pid)
-        .map(|p| p.exe_path)
-        .unwrap_or_else(|| format!("pid:{pid}"));
 
     match decision {
         Decision::Direct => PacketOutcome::SendUnchanged,
         Decision::Block => {
+            let proc_info = shared.tracker.lookup(pid);
+            let app_id = proc_info.as_ref().and_then(|p| p.matched_app);
+            let exe = proc_info
+                .map(|p| p.exe_path)
+                .unwrap_or_else(|| format!("pid:{pid}"));
             shared.events.emit(Event::Connection(ConnEvent {
                 id: next_blocked_event_id(),
                 ts: Utc::now(),
                 pid,
-                app_id: shared.tracker.lookup(pid).and_then(|p| p.matched_app),
+                app_id,
                 exe,
                 dst: conn.dst,
                 domain: None,
@@ -793,13 +798,19 @@ fn apply_syn_decision(
                 shared.relay_port_v4
             };
 
+            let exe = shared
+                .tracker
+                .lookup(pid)
+                .map(|p| p.exe_path)
+                .unwrap_or_else(|| format!("pid:{pid}"));
+
             shared.flows_redirected.fetch_add(1, Ordering::Relaxed);
             let net = addr.network();
             debug!(
                 pid,
                 exe = %exe,
-                src = %format!("{}:{}", meta.src_ip, meta.src_port),
-                dst = %format!("{}:{}", meta.dst_ip, meta.dst_port),
+                src = %conn.src,
+                dst = %conn.dst,
                 if_idx = net.if_idx,
                 relay_port,
                 proxy_id = %proxy_id,

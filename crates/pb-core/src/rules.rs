@@ -124,21 +124,21 @@ impl Decider for RuleEngine {
 
         // Check local proxy listener PIDs (Scenario S6).
         let proxy_pids = self.local_proxy_pids.load();
-        if proxy_pids.contains(&conn.pid) {
-            if let Some(proc_info) = self.tracker.lookup(conn.pid) {
-                let explicitly_non_direct = proc_info
-                    .matched_app
-                    .and_then(|id| {
-                        proc_info
-                            .matched_child_rule
-                            .and_then(|rid| rules.child_targets.get(&(id, rid)))
-                            .or_else(|| rules.app_targets.get(&id))
-                    })
+        if !proxy_pids.is_empty() && proxy_pids.contains(&conn.pid) {
+            if let Some((Some(id), child_rule_id)) = self.tracker.lookup_match(conn.pid) {
+                let explicitly_non_direct = child_rule_id
+                    .and_then(|rid| rules.child_targets.get(&(id, rid)))
+                    .or_else(|| rules.app_targets.get(&id))
                     .is_some_and(|t| !matches!(t, Target::Direct));
                 if explicitly_non_direct && self.warned_loop_pids.insert(conn.pid) {
+                    let exe = self
+                        .tracker
+                        .lookup(conn.pid)
+                        .map(|p| p.exe_path)
+                        .unwrap_or_else(|| format!("pid:{}", conn.pid));
                     self.events.emit(Event::Warning(format!(
-                        "Loop guard: process `{}` (PID {}) is listening on a configured local proxy port; keeping its traffic direct.",
-                        proc_info.exe_path, conn.pid
+                        "Loop guard: process `{exe}` (PID {}) is listening on a configured local proxy port; keeping its traffic direct.",
+                        conn.pid
                     )));
                 }
             }
@@ -162,22 +162,21 @@ impl Decider for RuleEngine {
         // 3 & 4. Lookup owning process in ProcessTracker (exact path or inherited ancestor).
         // Explicit per-app and per-child rules take precedence (including explicit Direct);
         // unmatched processes follow `default_target`.
-        let matched = self.tracker.lookup(conn.pid).and_then(|proc_info| {
-            proc_info
-                .matched_app
-                .map(|id| (id, proc_info.matched_child_rule, proc_info.exe_path))
-        });
+        let matched = self
+            .tracker
+            .lookup_match(conn.pid)
+            .and_then(|(app_id, child_rule_id)| app_id.map(|id| (id, child_rule_id)));
 
-        let (target, app_id, subject_exe) = match matched {
-            Some((id, child_rule_id, exe)) => {
+        let (target, app_id) = match matched {
+            Some((id, child_rule_id)) => {
                 let t = child_rule_id
                     .and_then(|rid| rules.child_targets.get(&(id, rid)))
                     .or_else(|| rules.app_targets.get(&id))
                     .copied()
                     .unwrap_or(rules.default_target);
-                (t, Some(id), Some(exe))
+                (t, Some(id))
             }
-            None => (rules.default_target, None, None),
+            None => (rules.default_target, None),
         };
 
         // 5 & 6. Apply resolved target.
@@ -188,18 +187,19 @@ impl Decider for RuleEngine {
                 if rules.proxy_ids.contains(&proxy_id) {
                     Decision::Proxy { proxy_id, app_id }
                 } else if rules.fail_closed {
-                    match subject_exe {
-                        Some(exe) => {
-                            self.events.emit(Event::Warning(format!(
-                                "App `{exe}` references missing proxy {proxy_id}; blocking (fail-closed)."
-                            )));
-                        }
-                        None if !self.warned_missing_default.swap(true, Ordering::AcqRel) => {
-                            self.events.emit(Event::Warning(format!(
-                                "Default rule references missing proxy {proxy_id}; blocking unmatched processes (fail-closed)."
-                            )));
-                        }
-                        None => {}
+                    if app_id.is_some() {
+                        let exe = self
+                            .tracker
+                            .lookup(conn.pid)
+                            .map(|p| p.exe_path)
+                            .unwrap_or_else(|| format!("pid:{}", conn.pid));
+                        self.events.emit(Event::Warning(format!(
+                            "App `{exe}` references missing proxy {proxy_id}; blocking (fail-closed)."
+                        )));
+                    } else if !self.warned_missing_default.swap(true, Ordering::AcqRel) {
+                        self.events.emit(Event::Warning(format!(
+                            "Default rule references missing proxy {proxy_id}; blocking unmatched processes (fail-closed)."
+                        )));
                     }
                     Decision::Block
                 } else {

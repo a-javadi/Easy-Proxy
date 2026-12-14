@@ -95,6 +95,10 @@ pub fn parse_ip_udp(pkt: &[u8]) -> Option<IpUdpMeta> {
             if ihl < 20 || pkt.len() < ihl + 8 {
                 return None;
             }
+            let total_len = usize::from(u16::from_be_bytes([pkt[2], pkt[3]]));
+            if total_len < ihl + 8 || total_len > pkt.len() {
+                return None;
+            }
             if (u16::from_be_bytes([pkt[6], pkt[7]]) & 0x1FFF) != 0 || pkt[9] != IPPROTO_UDP {
                 return None;
             }
@@ -109,6 +113,11 @@ pub fn parse_ip_udp(pkt: &[u8]) -> Option<IpUdpMeta> {
         }
         6 => {
             if pkt.len() < 48 || pkt[6] != IPPROTO_UDP {
+                return None;
+            }
+            let payload_len = usize::from(u16::from_be_bytes([pkt[4], pkt[5]]));
+            let total_len = 40usize.checked_add(payload_len)?;
+            if payload_len < 8 || total_len > pkt.len() {
                 return None;
             }
             let src_b: [u8; 16] = pkt[8..24].try_into().ok()?;
@@ -209,14 +218,23 @@ fn parse_ipv6_tcp(pkt: &[u8]) -> Option<IpTcpMeta> {
     })
 }
 
-/// Reflects an outbound app TCP packet (IPv4 or IPv6) toward the local relay port:
-/// `(C_ip:C_port -> D_ip:D_port)` becomes `(D_ip:C_port -> C_ip:relay_port)`.
-pub fn rewrite_client_to_relay(pkt: &mut [u8], meta: &IpTcpMeta, relay_port: u16) -> Option<()> {
+#[inline]
+fn validate_rewrite_bounds(pkt: &[u8], meta: &IpTcpMeta) -> Option<usize> {
     let ihl = meta.ip_hdr_len;
-    if pkt.len() < ihl + 20 {
+    let (min_ip_hdr, expected_ver) = if meta.is_ipv6 { (40, 6) } else { (20, 4) };
+    if ihl < min_ip_hdr {
         return None;
     }
-    if meta.is_ipv6 {
+    let tcp_end = ihl.checked_add(20)?;
+    if pkt.len() < tcp_end || (pkt[0] >> 4) != expected_ver {
+        return None;
+    }
+    Some(ihl)
+}
+
+#[inline]
+fn swap_ip_addrs(pkt: &mut [u8], is_ipv6: bool) {
+    if is_ipv6 {
         let mut c = [0u8; 16];
         let mut d = [0u8; 16];
         c.copy_from_slice(&pkt[8..24]);
@@ -231,6 +249,13 @@ pub fn rewrite_client_to_relay(pkt: &mut [u8], meta: &IpTcpMeta, relay_port: u16
         pkt[12..16].copy_from_slice(&d);
         pkt[16..20].copy_from_slice(&c);
     }
+}
+
+/// Reflects an outbound app TCP packet (IPv4 or IPv6) toward the local relay port:
+/// `(C_ip:C_port -> D_ip:D_port)` becomes `(D_ip:C_port -> C_ip:relay_port)`.
+pub fn rewrite_client_to_relay(pkt: &mut [u8], meta: &IpTcpMeta, relay_port: u16) -> Option<()> {
+    let ihl = validate_rewrite_bounds(pkt, meta)?;
+    swap_ip_addrs(pkt, meta.is_ipv6);
     pkt[ihl + 2..ihl + 4].copy_from_slice(&relay_port.to_be_bytes());
     Some(())
 }
@@ -238,25 +263,8 @@ pub fn rewrite_client_to_relay(pkt: &mut [u8], meta: &IpTcpMeta, relay_port: u16
 /// Reflects an outbound relay TCP packet (IPv4 or IPv6) back toward the app:
 /// `(C_ip:relay_port -> D_ip:C_port)` becomes `(D_ip:orig_dst_port -> C_ip:C_port)`.
 pub fn rewrite_relay_to_client(pkt: &mut [u8], meta: &IpTcpMeta, orig_dst_port: u16) -> Option<()> {
-    let ihl = meta.ip_hdr_len;
-    if pkt.len() < ihl + 20 {
-        return None;
-    }
-    if meta.is_ipv6 {
-        let mut c = [0u8; 16];
-        let mut d = [0u8; 16];
-        c.copy_from_slice(&pkt[8..24]);
-        d.copy_from_slice(&pkt[24..40]);
-        pkt[8..24].copy_from_slice(&d);
-        pkt[24..40].copy_from_slice(&c);
-    } else {
-        let mut c = [0u8; 4];
-        let mut d = [0u8; 4];
-        c.copy_from_slice(&pkt[12..16]);
-        d.copy_from_slice(&pkt[16..20]);
-        pkt[12..16].copy_from_slice(&d);
-        pkt[16..20].copy_from_slice(&c);
-    }
+    let ihl = validate_rewrite_bounds(pkt, meta)?;
+    swap_ip_addrs(pkt, meta.is_ipv6);
     pkt[ihl..ihl + 2].copy_from_slice(&orig_dst_port.to_be_bytes());
     Some(())
 }
@@ -307,56 +315,80 @@ fn write_rst_tcp(tcp: &mut [u8], src_port: u16, dst_port: u16, syn_seq: u32) {
     tcp[18..20].copy_from_slice(&0u16.to_be_bytes());
 }
 
+fn tcp_pseudo_sum(pkt: &[u8], is_ipv6: bool, tcp_len: usize) -> Option<u64> {
+    if !is_ipv6 {
+        let tcp_len_u16 = u16::try_from(tcp_len).ok()?;
+        let mut pseudo = [0u8; 12];
+        pseudo[0..4].copy_from_slice(&pkt[12..16]);
+        pseudo[4..8].copy_from_slice(&pkt[16..20]);
+        pseudo[9] = IPPROTO_TCP;
+        pseudo[10..12].copy_from_slice(&tcp_len_u16.to_be_bytes());
+        Some(sum_16bit_words(&pseudo))
+    } else {
+        let tcp_len_u32 = u32::try_from(tcp_len).ok()?;
+        let mut pseudo = [0u8; 40];
+        pseudo[0..16].copy_from_slice(&pkt[8..24]);
+        pseudo[16..32].copy_from_slice(&pkt[24..40]);
+        pseudo[32..36].copy_from_slice(&tcp_len_u32.to_be_bytes());
+        pseudo[39] = IPPROTO_TCP;
+        Some(sum_16bit_words(&pseudo))
+    }
+}
+
 /// Computes and writes IPv4 header checksum (if IPv4) and TCP checksum (IPv4 or IPv6) in place.
 pub fn recalc_checksums(pkt: &mut [u8]) -> Option<()> {
     let meta = parse_ip_tcp(pkt)?;
     let ihl = meta.ip_hdr_len;
     let total = meta.total_len;
+    let tcp_len = total.checked_sub(ihl)?;
 
     if !meta.is_ipv6 {
         pkt[10] = 0;
         pkt[11] = 0;
         let ip_csum = ones_complement_checksum(&pkt[..ihl], 0);
         pkt[10..12].copy_from_slice(&ip_csum.to_be_bytes());
-
-        pkt[ihl + 16] = 0;
-        pkt[ihl + 17] = 0;
-        let tcp_len = u16::try_from(total - ihl).ok()?;
-        let mut pseudo = [0u8; 12];
-        pseudo[0..4].copy_from_slice(&pkt[12..16]);
-        pseudo[4..8].copy_from_slice(&pkt[16..20]);
-        pseudo[9] = IPPROTO_TCP;
-        pseudo[10..12].copy_from_slice(&tcp_len.to_be_bytes());
-        let tcp_csum = ones_complement_checksum(&pkt[ihl..total], sum_16bit_words(&pseudo));
-        pkt[ihl + 16..ihl + 18].copy_from_slice(&tcp_csum.to_be_bytes());
-    } else {
-        pkt[ihl + 16] = 0;
-        pkt[ihl + 17] = 0;
-        let tcp_len = u32::try_from(total - ihl).ok()?;
-        let mut pseudo = [0u8; 40];
-        pseudo[0..16].copy_from_slice(&pkt[8..24]);
-        pseudo[16..32].copy_from_slice(&pkt[24..40]);
-        pseudo[32..36].copy_from_slice(&tcp_len.to_be_bytes());
-        pseudo[39] = IPPROTO_TCP;
-        let tcp_csum = ones_complement_checksum(&pkt[ihl..total], sum_16bit_words(&pseudo));
-        pkt[ihl + 16..ihl + 18].copy_from_slice(&tcp_csum.to_be_bytes());
     }
+
+    pkt[ihl + 16] = 0;
+    pkt[ihl + 17] = 0;
+    let pseudo_sum = tcp_pseudo_sum(pkt, meta.is_ipv6, tcp_len)?;
+    let tcp_csum = ones_complement_checksum(&pkt[ihl..total], pseudo_sum);
+    pkt[ihl + 16..ihl + 18].copy_from_slice(&tcp_csum.to_be_bytes());
     Some(())
 }
 
-fn sum_16bit_words(data: &[u8]) -> u32 {
-    let mut sum: u32 = 0;
+/// Verifies IPv4 header checksum (if IPv4) and TCP checksum (IPv4 or IPv6) on a parsed packet.
+pub fn verify_checksums(pkt: &[u8]) -> bool {
+    let Some(meta) = parse_ip_tcp(pkt) else {
+        return false;
+    };
+    let ihl = meta.ip_hdr_len;
+    let total = meta.total_len;
+    let Some(tcp_len) = total.checked_sub(ihl) else {
+        return false;
+    };
+    if !meta.is_ipv6 && ones_complement_checksum(&pkt[..ihl], 0) != 0 {
+        return false;
+    }
+    let Some(pseudo_sum) = tcp_pseudo_sum(pkt, meta.is_ipv6, tcp_len) else {
+        return false;
+    };
+    ones_complement_checksum(&pkt[ihl..total], pseudo_sum) == 0
+}
+
+fn sum_16bit_words(data: &[u8]) -> u64 {
+    let mut sum: u64 = 0;
     let (chunks, rem) = data.as_chunks::<2>();
     for &[hi, lo] in chunks {
-        sum += u32::from(u16::from_be_bytes([hi, lo]));
+        sum += u64::from(u16::from_be_bytes([hi, lo]));
     }
     if let Some(&last) = rem.first() {
-        sum += u32::from(u16::from_be_bytes([last, 0]));
+        sum += u64::from(u16::from_be_bytes([last, 0]));
     }
     sum
 }
 
-fn ones_complement_checksum(data: &[u8], initial: u32) -> u16 {
+fn ones_complement_checksum(data: &[u8], initial: u64) -> u16 {
     let mut sum = initial + sum_16bit_words(data);
     while (sum >> 16) != 0 {
         sum = (sum & 0xFFFF) + (sum >> 16);
@@ -464,5 +496,168 @@ mod tests {
         assert_eq!(rep6r.dst_port, 52000);
         assert_eq!(packet_wire_len(&syn4), Some(40));
         assert_eq!(packet_wire_len(&syn6), Some(60));
+    }
+
+    struct SplitMix64(u64);
+    impl SplitMix64 {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn fill(&mut self, buf: &mut [u8]) {
+            for chunk in buf.chunks_mut(8) {
+                let b = self.next().to_le_bytes();
+                chunk.copy_from_slice(&b[..chunk.len()]);
+            }
+        }
+    }
+
+    #[test]
+    fn randomized_packet_property_tests_never_panic_and_hold_invariants() {
+        let mut rng = SplitMix64(0x5041_434B_4554_5F54);
+        let mut raw = vec![0u8; 256];
+
+        // 1. Arbitrary garbage bytes across lengths 0..=256 and forged IpTcpMeta
+        for iter in 0..4000usize {
+            let len = (rng.next() as usize) % 257;
+            let slice = &mut raw[..len];
+            rng.fill(slice);
+            if iter % 5 == 0 && !slice.is_empty() {
+                slice[0] = if iter % 2 == 0 { 0x45 } else { 0x60 };
+            }
+
+            if let Some(wlen) = packet_wire_len(slice) {
+                assert!(wlen <= slice.len());
+            }
+            let _ = parse_ip_udp(slice);
+            let parsed = parse_ip_tcp(slice);
+            if let Some(meta) = parsed {
+                assert!(meta.total_len <= slice.len());
+                assert!(meta.total_len >= meta.ip_hdr_len + 20);
+                let rst = build_rst_from_syn(slice).unwrap();
+                assert!(verify_checksums(&rst));
+                let rm = parse_ip_tcp(&rst).unwrap();
+                assert_eq!(rm.ack, meta.seq.wrapping_add(1));
+                assert_eq!(rm.flags, TCP_FLAG_RST | TCP_FLAG_ACK);
+
+                let mut copy = slice.to_vec();
+                assert!(rewrite_client_to_relay(&mut copy, &meta, 41234).is_some());
+                assert!(recalc_checksums(&mut copy).is_some());
+                assert!(verify_checksums(&copy));
+            }
+
+            let bogus_meta = IpTcpMeta {
+                is_ipv6: iter % 2 == 0,
+                ip_hdr_len: if iter % 3 == 0 { 0 } else { usize::MAX },
+                total_len: len,
+                src_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                dst_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                src_port: 1,
+                dst_port: 2,
+                seq: 0,
+                ack: 0,
+                flags: 0,
+            };
+            let _ = rewrite_client_to_relay(slice, &bogus_meta, 40000);
+            let _ = rewrite_relay_to_client(slice, &bogus_meta, 443);
+        }
+
+        // 2. Valid IPv4 (variable IHL 20..=60 + payload) & IPv6 TCP/UDP roundtrips
+        for i in 0..500u32 {
+            let is_v6 = i % 2 == 1;
+            let sport = (rng.next() as u16).max(1);
+            let dport = (rng.next() as u16).max(1);
+            let relay_port = ((rng.next() as u16) | 1024).max(1024);
+            let seq = rng.next() as u32;
+            let payload_extra = (rng.next() as usize) % 64;
+
+            if !is_v6 {
+                let ihl_words = 5 + ((rng.next() as usize) % 11); // 5..=15 -> 20..=60 bytes
+                let ihl = ihl_words * 4;
+                let total = ihl + 20 + payload_extra;
+                let mut pkt = vec![0u8; total];
+                pkt[0] = 0x40 | (ihl_words as u8);
+                pkt[2..4].copy_from_slice(&(total as u16).to_be_bytes());
+                pkt[8] = 64;
+                pkt[9] = IPPROTO_TCP;
+                let mut ips = [0u8; 8];
+                rng.fill(&mut ips);
+                pkt[12..20].copy_from_slice(&ips);
+                pkt[ihl..ihl + 2].copy_from_slice(&sport.to_be_bytes());
+                pkt[ihl + 2..ihl + 4].copy_from_slice(&dport.to_be_bytes());
+                pkt[ihl + 4..ihl + 8].copy_from_slice(&seq.to_be_bytes());
+                pkt[ihl + 12] = 0x50;
+                pkt[ihl + 13] = TCP_FLAG_SYN;
+                recalc_checksums(&mut pkt).unwrap();
+                assert!(verify_checksums(&pkt));
+                assert_eq!(packet_wire_len(&pkt), Some(total));
+
+                let meta = parse_ip_tcp(&pkt).unwrap();
+                assert_eq!(meta.ip_hdr_len, ihl);
+                assert_eq!(meta.src_port, sport);
+                assert_eq!(meta.dst_port, dport);
+
+                rewrite_client_to_relay(&mut pkt, &meta, relay_port).unwrap();
+                recalc_checksums(&mut pkt).unwrap();
+                assert!(verify_checksums(&pkt));
+                let m2 = parse_ip_tcp(&pkt).unwrap();
+                assert_eq!(m2.dst_port, relay_port);
+
+                // Verify UDP packet with same variable IHL
+                let udp_total = ihl + 8 + payload_extra;
+                let mut udp = vec![0u8; udp_total];
+                udp[0] = 0x40 | (ihl_words as u8);
+                udp[2..4].copy_from_slice(&(udp_total as u16).to_be_bytes());
+                udp[9] = IPPROTO_UDP;
+                udp[12..20].copy_from_slice(&ips);
+                udp[ihl..ihl + 2].copy_from_slice(&sport.to_be_bytes());
+                udp[ihl + 2..ihl + 4].copy_from_slice(&dport.to_be_bytes());
+                let um = parse_ip_udp(&udp).unwrap();
+                assert!(!um.is_ipv6);
+                assert_eq!(um.src_port, sport);
+                assert_eq!(um.dst_port, dport);
+                assert!(parse_ip_udp(&udp[..ihl + 7]).is_none());
+            } else {
+                let tcp_payload = 20 + payload_extra;
+                let total = 40 + tcp_payload;
+                let mut pkt = vec![0u8; total];
+                pkt[0] = 0x60;
+                pkt[4..6].copy_from_slice(&(tcp_payload as u16).to_be_bytes());
+                pkt[6] = IPPROTO_TCP;
+                pkt[7] = 64;
+                let mut ips = [0u8; 32];
+                rng.fill(&mut ips);
+                pkt[8..40].copy_from_slice(&ips);
+                pkt[40..42].copy_from_slice(&sport.to_be_bytes());
+                pkt[42..44].copy_from_slice(&dport.to_be_bytes());
+                pkt[44..48].copy_from_slice(&seq.to_be_bytes());
+                pkt[52] = 0x50;
+                pkt[53] = TCP_FLAG_SYN;
+                recalc_checksums(&mut pkt).unwrap();
+                assert!(verify_checksums(&pkt));
+
+                let meta = parse_ip_tcp(&pkt).unwrap();
+                rewrite_relay_to_client(&mut pkt, &meta, dport).unwrap();
+                recalc_checksums(&mut pkt).unwrap();
+                assert!(verify_checksums(&pkt));
+                assert_eq!(parse_ip_tcp(&pkt).unwrap().src_port, dport);
+
+                let udp_payload = 8 + payload_extra;
+                let mut udp = vec![0u8; 40 + udp_payload];
+                udp[0] = 0x60;
+                udp[4..6].copy_from_slice(&(udp_payload as u16).to_be_bytes());
+                udp[6] = IPPROTO_UDP;
+                udp[8..40].copy_from_slice(&ips);
+                udp[40..42].copy_from_slice(&sport.to_be_bytes());
+                udp[42..44].copy_from_slice(&dport.to_be_bytes());
+                let um = parse_ip_udp(&udp).unwrap();
+                assert!(um.is_ipv6);
+                assert_eq!(um.dst_port, dport);
+                assert!(parse_ip_udp(&udp[..47]).is_none());
+            }
+        }
     }
 }

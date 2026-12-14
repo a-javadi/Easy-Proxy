@@ -315,6 +315,15 @@ impl ProcessTracker {
         })
     }
 
+    /// Zero-allocation hot-path match lookup for a live PID.
+    /// Returns `(matched_app, matched_child_rule)` without cloning `exe_path`.
+    pub fn lookup_match(&self, pid: u32) -> Option<(Option<Uuid>, Option<Uuid>)> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let &creation_time = guard.live_by_pid.get(&pid)?;
+        let rec = guard.records.get(&ProcessKey { pid, creation_time })?;
+        Some((rec.matched_app, rec.matched_child_rule))
+    }
+
     /// Builds a per-app snapshot of observed live and recent-exited child processes
     /// grouped by `(app_id, exe_key)`, with resolved effective targets and overrides.
     pub fn child_tree_snapshot(&self, cfg: &Config) -> Vec<AppChildGroup> {
@@ -1105,5 +1114,40 @@ mod tests {
         assert_eq!(exe_display_name_fallback("x🎉y"), "x🎉y");
         assert_eq!(exe_display_name_fallback(r"C:\Apps\برنامه.exe"), "برنامه");
         assert_eq!(exe_display_name_fallback(".exe"), ".exe");
+    }
+
+    #[test]
+    fn lookup_match_matches_lookup_across_exact_child_and_unmatched() {
+        let tracker = ProcessTracker::new();
+        let mut parent = app(r"C:\Apps\Ide.exe", true);
+        let child_rule_id = Uuid::new_v4();
+        parent.child_rules.push(ChildRule {
+            id: child_rule_id,
+            exe_path: "python.exe".into(),
+            display_name: "Python".into(),
+            target: Target::Direct,
+        });
+        tracker.set_rules(std::slice::from_ref(&parent));
+
+        tracker.on_process_start(100, 10, None, r"C:\Apps\Ide.exe");
+        tracker.on_process_start(101, 20, Some(100), r"C:\Python312\python.exe");
+        tracker.on_process_start(102, 30, None, r"C:\Windows\System32\svchost.exe");
+
+        for pid in [100, 101, 102, 999] {
+            let expected = tracker
+                .lookup(pid)
+                .map(|p| (p.matched_app, p.matched_child_rule));
+            assert_eq!(tracker.lookup_match(pid), expected);
+        }
+        assert_eq!(tracker.lookup_match(100), Some((Some(parent.id), None)));
+        assert_eq!(
+            tracker.lookup_match(101),
+            Some((Some(parent.id), Some(child_rule_id)))
+        );
+        assert_eq!(tracker.lookup_match(102), Some((None, None)));
+        assert_eq!(tracker.lookup_match(999), None);
+
+        tracker.on_process_exit(102, 30);
+        assert_eq!(tracker.lookup_match(102), None);
     }
 }

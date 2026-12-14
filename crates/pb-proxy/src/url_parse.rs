@@ -123,7 +123,7 @@ fn percent_decode(input: &str) -> Result<String, ProxyError> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
+            if bytes.len() - i < 3 {
                 return Err(ProxyError::InvalidUrl(
                     "incomplete percent-encoding in credentials".into(),
                 ));
@@ -183,10 +183,15 @@ mod tests {
     #[test]
     fn rejects_invalid_urls() {
         assert!(parse_proxy_url("").is_err());
+        assert!(parse_proxy_url("   \r\n  ").is_err());
         assert!(parse_proxy_url("https://127.0.0.1:8080").is_err());
         assert!(parse_proxy_url("socks5://127.0.0.1").is_err());
         assert!(parse_proxy_url("socks5://127.0.0.1:0").is_err());
+        assert!(parse_proxy_url("socks5://[]:1080").is_err());
         assert!(parse_proxy_url("http://127.0.0.1:8080/extra").is_err());
+        assert!(parse_proxy_url("socks5://user%2:pass@127.0.0.1:1080").is_err());
+        assert!(parse_proxy_url("socks5://user%ZZ:pass@127.0.0.1:1080").is_err());
+        assert!(parse_proxy_url("socks5://%FF:pass@127.0.0.1:1080").is_err());
     }
 
     #[test]
@@ -205,6 +210,54 @@ mod tests {
         fn parse_proxy_url_never_panics(s in ".*") {
             let _ = parse_proxy_url(&s);
             let _ = redact_url(&s);
+        }
+
+        #[test]
+        fn parse_proxy_url_arbitrary_bytes_lossy_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
+            let lossy = String::from_utf8_lossy(&bytes);
+            let _ = parse_proxy_url(&lossy);
+            let _ = redact_url(&lossy);
+        }
+
+        #[test]
+        fn structured_proxy_urls_roundtrip_and_redact(
+            scheme in prop_oneof![Just("socks5"), Just("socks5h"), Just("http"), Just("SOCKS5"), Just("HTTP")],
+            host in prop_oneof![
+                (1u8..=254, 0u8..=255, 0u8..=255, 1u8..=254).prop_map(|(a,b,c,d)| format!("{a}.{b}.{c}.{d}")),
+                Just("[::1]".to_string()),
+                "[a-z]{3,10}\\.(com|net|org)".prop_map(|h| h),
+            ],
+            port in 1u16..=65535,
+            creds in proptest::option::of(("[a-zA-Z0-9._-]{1,16}", "[a-zA-Z0-9._-]{1,16}")),
+            trailing_slash in any::<bool>(),
+        ) {
+            let auth = creds.as_ref().map(|(u, p)| format!("{u}:{p}@")).unwrap_or_default();
+            let slash = if trailing_slash { "/" } else { "" };
+            let url = format!("{scheme}://{auth}{host}:{port}{slash}");
+
+            let parsed = parse_proxy_url(&url).expect("structured proxy URL should parse");
+            let expected_kind = if scheme.eq_ignore_ascii_case("http") {
+                ProxyKind::Http
+            } else {
+                ProxyKind::Socks5
+            };
+            prop_assert_eq!(parsed.kind, expected_kind);
+            prop_assert_eq!(parsed.port, port);
+            prop_assert_eq!(parsed.host.as_str(), host.trim_matches(['[', ']']));
+
+            let redacted = redact_url(&url);
+            if let Some((u, p)) = creds {
+                let pc = parsed.credentials.as_ref().unwrap();
+                prop_assert_eq!(&pc.username, &u);
+                prop_assert_eq!(&pc.password, &p);
+
+                let rp = parse_proxy_url(&redacted).expect("redacted URL should parse");
+                let rcreds = rp.credentials.expect("redacted URL should keep credential markers");
+                prop_assert_eq!(rcreds.username, "***");
+                prop_assert_eq!(rcreds.password, "***");
+            } else {
+                prop_assert!(parsed.credentials.is_none());
+            }
         }
     }
 }
