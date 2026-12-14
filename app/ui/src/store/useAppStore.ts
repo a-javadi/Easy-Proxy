@@ -569,6 +569,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       const config = normalizeConfig(await api.setDefaultTarget(target));
       set({ config, lastError: null });
+      void get().refreshChildTree();
     } catch (err) {
       set({ config: prev, lastError: extractError(err) });
     }

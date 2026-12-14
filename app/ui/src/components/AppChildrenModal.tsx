@@ -14,13 +14,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { api } from '../api/tauri';
 import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
-import {
-  isCommandError,
-  type AppEntry,
-  type ChildRule,
-  type Target,
-} from '../types';
-import { exeBasename, formatTimeHMS } from '../utils/format';
+import type { AppEntry, ChildRule, Target } from '../types';
+import { exeBasename, formatCommandError, formatTimeHMS } from '../utils/format';
 import { Modal } from './Modal';
 import { TargetSelect } from './TargetSelect';
 
@@ -66,18 +61,11 @@ export function AppChildrenPanel({ app, variant = 'modal' }: AppChildrenPanelPro
 
   const proxies = config?.proxies ?? [];
 
-  const formatError = (err: unknown): string => {
-    if (isCommandError(err)) {
-      return t(`errors.${err.code}`, { defaultValue: err.message, message: err.message });
-    }
-    return err instanceof Error ? err.message : String(err);
-  };
-
   const mergedRows = useMemo<MergedChildRow[]>(() => {
     const savedRules = app.child_rules ?? [];
     const observedNodes = childTreeByApp[app.id] ?? [];
-    const globalAppKeys = new Set(
-      (config?.apps ?? []).map((entry) => getNormalizedExeKey(entry.exe_path)),
+    const globalAppsByKey = new Map(
+      (config?.apps ?? []).map((entry) => [getNormalizedExeKey(entry.exe_path), entry]),
     );
 
     const ruleById = new Map<string, ChildRule>();
@@ -99,6 +87,14 @@ export function AppChildrenPanel({ app, variant = 'modal' }: AppChildrenPanelPro
         matchedRuleIds.add(matchedRule.id);
       }
 
+      const globalApp = globalAppsByKey.get(node.exe_key);
+      const hasGlobalRule = node.has_global_rule || Boolean(globalApp);
+      const effectiveTarget = hasGlobalRule
+        ? (globalApp?.target ?? node.effective_target)
+        : matchedRule
+          ? matchedRule.target
+          : node.effective_target;
+
       rows.push({
         rowKey: node.exe_key,
         exePath: node.exe_path,
@@ -111,14 +107,16 @@ export function AppChildrenPanel({ app, variant = 'modal' }: AppChildrenPanelPro
         isRunning: node.is_running,
         lastSeen: node.last_seen,
         overrideRule: matchedRule,
-        effectiveTarget: matchedRule ? matchedRule.target : node.effective_target,
-        hasGlobalRule: node.has_global_rule || globalAppKeys.has(node.exe_key),
+        effectiveTarget,
+        hasGlobalRule,
       });
     }
 
     for (const rule of savedRules) {
       if (matchedRuleIds.has(rule.id)) continue;
       const exeKey = getNormalizedExeKey(rule.exe_path);
+      const globalApp = globalAppsByKey.get(exeKey);
+      const hasGlobalRule = Boolean(globalApp);
       rows.push({
         rowKey: `rule:${rule.id}`,
         exePath: rule.exe_path,
@@ -130,8 +128,8 @@ export function AppChildrenPanel({ app, variant = 'modal' }: AppChildrenPanelPro
         isRunning: false,
         lastSeen: null,
         overrideRule: rule,
-        effectiveTarget: rule.target,
-        hasGlobalRule: globalAppKeys.has(exeKey),
+        effectiveTarget: globalApp ? globalApp.target : rule.target,
+        hasGlobalRule,
       });
     }
 
@@ -157,6 +155,7 @@ export function AppChildrenPanel({ app, variant = 'modal' }: AppChildrenPanelPro
     setErrorMsg(null);
     setAddOpen(false);
     setManualPath('');
+    setManualTarget({ type: 'direct' });
   }, [app.id]);
 
   const liveCount = useMemo(
@@ -175,12 +174,13 @@ export function AppChildrenPanel({ app, variant = 'modal' }: AppChildrenPanelPro
   };
 
   const handleRowTargetChange = async (row: MergedChildRow, target: Target) => {
+    if (row.hasGlobalRule) return;
     setErrorMsg(null);
     setBusyKey(row.rowKey);
     try {
       await setChildRule(app.id, row.exePath, row.displayName, target);
     } catch (err) {
-      setErrorMsg(formatError(err));
+      setErrorMsg(formatCommandError(err, t));
     } finally {
       setBusyKey(null);
     }
@@ -193,7 +193,7 @@ export function AppChildrenPanel({ app, variant = 'modal' }: AppChildrenPanelPro
     try {
       await removeChildRule(app.id, row.overrideRule.id);
     } catch (err) {
-      setErrorMsg(formatError(err));
+      setErrorMsg(formatCommandError(err, t));
     } finally {
       setBusyKey(null);
     }
@@ -207,26 +207,27 @@ export function AppChildrenPanel({ app, variant = 'modal' }: AppChildrenPanelPro
         setManualPath(picked);
       }
     } catch (err) {
-      setErrorMsg(formatError(err));
+      setErrorMsg(formatCommandError(err, t));
     }
   };
 
   const handleManualAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = manualPath.trim();
-    if (!trimmed) return;
-    if (!trimmed.toLowerCase().endsWith('.exe')) {
+    const stripped = manualPath.trim().replace(/^"+|"+$/g, '').trim();
+    if (!stripped) return;
+    if (!stripped.toLowerCase().endsWith('.exe')) {
       setErrorMsg(t('errors.INVALID_EXE_EXTENSION'));
       return;
     }
     setErrorMsg(null);
     setBusyKey('manual-add');
     try {
-      await setChildRule(app.id, trimmed, null, manualTarget);
+      await setChildRule(app.id, stripped, null, manualTarget);
       setManualPath('');
+      setManualTarget({ type: 'direct' });
       setAddOpen(false);
     } catch (err) {
-      setErrorMsg(formatError(err));
+      setErrorMsg(formatCommandError(err, t));
     } finally {
       setBusyKey(null);
     }
@@ -496,12 +497,13 @@ export function AppChildrenPanel({ app, variant = 'modal' }: AppChildrenPanelPro
                     <td className="w-52 px-3 py-2.5">
                       <TargetSelect
                         ariaLabel={`${row.displayName} ${t('children.colTarget')}`}
+                        title={row.hasGlobalRule ? t('children.globalRuleTooltip') : undefined}
                         value={row.effectiveTarget}
                         proxies={proxies}
                         proxyHealth={proxyHealth}
-                        disabled={isRowBusy}
+                        disabled={isRowBusy || row.hasGlobalRule}
                         onChange={(next) => void handleRowTargetChange(row, next)}
-                        className="w-48 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        className="w-48 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                       />
                     </td>
 

@@ -18,6 +18,7 @@ interface TargetSelectProps {
   proxies: Proxy[];
   proxyHealth?: Record<string, ProxyHealth>;
   ariaLabel: string;
+  title?: string;
   className?: string;
   disabled?: boolean;
   onChange: (target: Target) => void;
@@ -28,6 +29,7 @@ export function TargetSelect({
   proxies,
   proxyHealth = {},
   ariaLabel,
+  title,
   className,
   disabled = false,
   onChange,
@@ -40,6 +42,7 @@ export function TargetSelect({
   return (
     <select
       aria-label={ariaLabel}
+      title={title}
       value={selectVal}
       disabled={disabled}
       onChange={(e) => onChange(selectValueToTarget(e.target.value))}

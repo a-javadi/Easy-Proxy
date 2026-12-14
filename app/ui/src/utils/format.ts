@@ -1,3 +1,6 @@
+import type { TFunction } from 'i18next';
+import { isCommandError } from '../types';
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${Math.round(bytes)} B`;
@@ -28,4 +31,11 @@ export function exeBasename(exePath: string): string {
 
 export function normalizeExeKey(exePath: string): string {
   return exePath.trim().replace(/^\\\\\?\\/, '').replace(/\//g, '\\').toLowerCase();
+}
+
+export function formatCommandError(err: unknown, t: TFunction): string {
+  if (isCommandError(err)) {
+    return t(`errors.${err.code}`, { defaultValue: err.message, message: err.message });
+  }
+  return err instanceof Error ? err.message : String(err);
 }
