@@ -66,6 +66,19 @@ fn classify_error_code(msg: &str) -> String {
     if lower.contains("cidr") {
         return "INVALID_CIDR".to_string();
     }
+    if lower.contains("child rule") && lower.contains("not found") {
+        return "CHILD_RULE_NOT_FOUND".to_string();
+    }
+    if lower.contains("app ") && lower.contains("not found") {
+        return "APP_NOT_FOUND".to_string();
+    }
+    if lower.contains("proxy") && (lower.contains("not found") || lower.contains("does not exist"))
+    {
+        return "PROXY_NOT_FOUND".to_string();
+    }
+    if lower.contains("cannot target the parent executable") {
+        return "INVALID_EXE_PATH".to_string();
+    }
     "INTERNAL_ERROR".to_string()
 }
 
@@ -149,6 +162,24 @@ fn validate_proxy_input(input: &ProxyInput) -> Result<(), CommandError> {
     Ok(())
 }
 
+fn is_valid_rooted_windows_path(cleaned: &str) -> bool {
+    let bytes = cleaned.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        return !cleaned[2..].contains(':');
+    }
+    if let Some(rest) = cleaned.strip_prefix(r"\\") {
+        if rest.starts_with('\\') || rest.contains(':') {
+            return false;
+        }
+        let mut parts = rest.split('\\');
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        let tail = parts.next().unwrap_or("");
+        return !server.is_empty() && !share.is_empty() && !tail.is_empty();
+    }
+    false
+}
+
 fn validate_exe_path(exe_path: &str) -> Result<String, CommandError> {
     let trimmed = exe_path.trim().trim_matches('"');
     let cleaned = clean_exe_path(trimmed);
@@ -158,6 +189,28 @@ fn validate_exe_path(exe_path: &str) -> Result<String, CommandError> {
             "Executable path is empty or too long.",
         ));
     }
+    if cleaned
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err(CommandError::new(
+            "INVALID_EXE_PATH",
+            "Executable path contains invalid characters.",
+        ));
+    }
+    if cleaned.contains('\\') {
+        if !is_valid_rooted_windows_path(&cleaned) {
+            return Err(CommandError::new(
+                "INVALID_EXE_PATH",
+                "Executable path must be a rooted Windows path or a plain .exe filename.",
+            ));
+        }
+    } else if cleaned.contains(':') {
+        return Err(CommandError::new(
+            "INVALID_EXE_PATH",
+            "Executable basename cannot contain ':'.",
+        ));
+    }
     let file_name = cleaned.rsplit('\\').next().unwrap_or(&cleaned);
     if !file_name.to_ascii_lowercase().ends_with(".exe") {
         return Err(CommandError::new(
@@ -165,10 +218,10 @@ fn validate_exe_path(exe_path: &str) -> Result<String, CommandError> {
             "Only Windows executable (.exe) files can be added.",
         ));
     }
-    if file_name.len() <= 4 || cleaned.chars().any(char::is_control) {
+    if file_name.len() <= 4 {
         return Err(CommandError::new(
             "INVALID_EXE_PATH",
-            "Executable filename cannot be empty or contain control characters.",
+            "Executable filename cannot be empty before .exe.",
         ));
     }
     Ok(cleaned)
@@ -651,7 +704,11 @@ fn apply_remove_child_rule(
     let Some(app) = c.apps.iter_mut().find(|a| a.id == parent_app_id) else {
         anyhow::bail!("app {parent_app_id} not found");
     };
+    let before = app.child_rules.len();
     app.child_rules.retain(|r| r.id != rule_id);
+    if app.child_rules.len() == before {
+        anyhow::bail!("child rule {rule_id} not found");
+    }
     Ok(())
 }
 
@@ -1077,39 +1134,59 @@ mod tests {
             child_rules: Vec::new(),
         });
 
-        // Path validation accepts full path and basename, rejects invalid paths and parent self-target
+        // Path validation accepts full path, UNC path, and basename, rejecting invalid/relative/non-exe paths
         let py_clean = validate_exe_path(r"\\?\C:/Python312/Python.exe").unwrap();
         assert_eq!(py_clean, r"C:\Python312\Python.exe");
         assert_eq!(validate_exe_path("ssh.exe").unwrap(), "ssh.exe");
+        assert_eq!(
+            validate_exe_path(r"\\server\share\tool.exe").unwrap(),
+            r"\\server\share\tool.exe"
+        );
         assert!(validate_exe_path("").is_err());
         assert!(validate_exe_path(".exe").is_err());
         assert!(validate_exe_path("script.bat").is_err());
+        assert!(validate_exe_path(r"\ssh.exe").is_err());
+        assert!(validate_exe_path("/ssh.exe").is_err());
+        assert!(validate_exe_path("C:ssh.exe").is_err());
+        assert!(validate_exe_path(r"C:dir\ssh.exe").is_err());
+        assert!(validate_exe_path(r"relative\ssh.exe").is_err());
 
-        // Missing proxy / missing app / self-exe rejected
-        assert!(apply_set_child_rule(
-            &mut cfg,
-            app_id,
-            py_clean.clone(),
-            None,
-            Target::Proxy(missing_proxy)
-        )
-        .is_err());
-        assert!(apply_set_child_rule(
-            &mut cfg,
-            Uuid::new_v4(),
-            py_clean.clone(),
-            None,
-            Target::Direct
-        )
-        .is_err());
-        assert!(apply_set_child_rule(
-            &mut cfg,
-            app_id,
-            r"c:\apps\codex.exe".into(),
-            None,
-            Target::Direct
-        )
-        .is_err());
+        // Missing proxy / missing app / self-exe rejected with stable error codes
+        let err_proxy = CommandError::from(
+            apply_set_child_rule(
+                &mut cfg,
+                app_id,
+                py_clean.clone(),
+                None,
+                Target::Proxy(missing_proxy),
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(err_proxy.code, "PROXY_NOT_FOUND");
+
+        let err_app = CommandError::from(
+            apply_set_child_rule(
+                &mut cfg,
+                Uuid::new_v4(),
+                py_clean.clone(),
+                None,
+                Target::Direct,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(err_app.code, "APP_NOT_FOUND");
+
+        let err_self = CommandError::from(
+            apply_set_child_rule(
+                &mut cfg,
+                app_id,
+                r"c:\apps\codex.exe".into(),
+                None,
+                Target::Direct,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(err_self.code, "INVALID_EXE_PATH");
 
         // Add child rule by full path
         apply_set_child_rule(
@@ -1143,6 +1220,18 @@ mod tests {
         assert_eq!(cfg.apps[0].target, Target::Block);
         assert_eq!(cfg.apps[0].child_rules[0].target, Target::Direct);
         assert_eq!(cfg.apps[0].child_rules[1].target, Target::Block);
+
+        // remove_child_rule rejects missing parent_app_id and missing rule_id with stable codes
+        let err_rm_app = CommandError::from(
+            apply_remove_child_rule(&mut cfg, Uuid::new_v4(), rule_id).unwrap_err(),
+        );
+        assert_eq!(err_rm_app.code, "APP_NOT_FOUND");
+
+        let err_rm_rule = CommandError::from(
+            apply_remove_child_rule(&mut cfg, app_id, Uuid::new_v4()).unwrap_err(),
+        );
+        assert_eq!(err_rm_rule.code, "CHILD_RULE_NOT_FOUND");
+        assert_eq!(cfg.apps[0].child_rules.len(), 2);
 
         // remove_child_rule deletes only the matching rule
         apply_remove_child_rule(&mut cfg, app_id, rule_id).unwrap();

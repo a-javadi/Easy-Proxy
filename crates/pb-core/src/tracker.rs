@@ -94,10 +94,10 @@ impl TrackerRuleMap {
 
             for rule in &app.child_rules {
                 let r_norm = normalize_exe_path(&rule.exe_path);
-                if r_norm.contains('\\') {
-                    child_rules_by_path.insert((app.id, r_norm), rule.id);
-                } else {
+                if is_basename_pattern(&r_norm) {
                     child_rules_by_name.insert((app.id, r_norm), rule.id);
+                } else {
+                    child_rules_by_path.insert((app.id, r_norm), rule.id);
                 }
             }
         }
@@ -535,6 +535,10 @@ fn build_child_node(
     }
 }
 
+fn is_basename_pattern(norm_exe: &str) -> bool {
+    !norm_exe.contains('\\') && !norm_exe.contains(':')
+}
+
 fn exe_basename(norm_exe: &str) -> &str {
     norm_exe.rsplit('\\').next().unwrap_or(norm_exe)
 }
@@ -542,10 +546,11 @@ fn exe_basename(norm_exe: &str) -> &str {
 fn exe_display_name_fallback(exe_path: &str) -> String {
     let norm = exe_path.replace('/', "\\");
     let file = norm.rsplit('\\').next().unwrap_or(&norm);
-    if file.len() > 4 && file[file.len() - 4..].eq_ignore_ascii_case(".exe") {
-        file[..file.len() - 4].to_string()
-    } else {
-        file.to_string()
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case("exe") => {
+            stem.to_string()
+        }
+        _ => file.to_string(),
     }
 }
 
@@ -562,7 +567,7 @@ fn find_matching_child_rule<'a>(
     let base = exe_basename(norm_exe);
     child_rules.iter().find(|r| {
         let r_norm = normalize_exe_path(&r.exe_path);
-        !r_norm.contains('\\') && r_norm == base
+        is_basename_pattern(&r_norm) && r_norm == base
     })
 }
 
@@ -1091,5 +1096,14 @@ mod tests {
             .find(|c| c.exe_key == r"c:\program files\git\cmd\git.exe")
             .unwrap();
         assert_eq!(git_node_off.effective_target, Target::Proxy(p_global));
+    }
+
+    #[test]
+    fn exe_display_name_fallback_handles_non_ascii_safely() {
+        assert_eq!(exe_display_name_fallback(r"C:\Apps\Python.EXE"), "Python");
+        assert_eq!(exe_display_name_fallback("برنامه.sh"), "برنامه.sh");
+        assert_eq!(exe_display_name_fallback("x🎉y"), "x🎉y");
+        assert_eq!(exe_display_name_fallback(r"C:\Apps\برنامه.exe"), "برنامه");
+        assert_eq!(exe_display_name_fallback(".exe"), ".exe");
     }
 }
