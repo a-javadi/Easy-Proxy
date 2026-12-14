@@ -2585,6 +2585,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arc-swap",
+ "chrono",
+ "clap",
+ "dashmap",
+ "directories",
+ "pb-core",
+ "pb-intercept",
+ "pb-procinfo",
+ "pb-proxy",
+ "pb-relay",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "uuid",
+ "windows 0.58.0",
+ "zeroize",
+]
+
+[[package]]
 name = "pb-spike"
 version = "0.1.0"
 dependencies = [
