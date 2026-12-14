@@ -16,9 +16,12 @@ import { formatCommandError } from '../utils/format';
 export function Banners() {
   const { t } = useTranslation();
   const elevated = useAppStore((s) => s.elevated);
+  const serviceConnected = useAppStore((s) => s.serviceConnected);
   const busyEngine = useAppStore((s) => s.busyEngine);
+  const busyService = useAppStore((s) => s.busyService);
   const banners = useAppStore((s) => s.banners);
   const dismissBanner = useAppStore((s) => s.dismissBanner);
+  const startPrivilegedService = useAppStore((s) => s.startPrivilegedService);
   const restartAsAdmin = useAppStore((s) => s.restartAsAdmin);
   const startEngine = useAppStore((s) => s.startEngine);
   const openLogsFolder = useAppStore((s) => s.openLogsFolder);
@@ -28,7 +31,8 @@ export function Banners() {
   const [firewallError, setFirewallError] = useState<string | null>(null);
   const [logsError, setLogsError] = useState<string | null>(null);
 
-  if (elevated && banners.length === 0) return null;
+  const canControlEngine = elevated || serviceConnected;
+  if (canControlEngine && banners.length === 0) return null;
 
   const handleAllowFirewall = async () => {
     setFirewallBusy(true);
@@ -53,7 +57,7 @@ export function Banners() {
 
   return (
     <div className="flex shrink-0 flex-col gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-950">
-      {!elevated && (
+      {!canControlEngine && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200"
@@ -61,18 +65,33 @@ export function Banners() {
           <div className="flex items-start gap-2.5">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <div>
-              <div className="font-semibold">{t('banners.notElevatedTitle')}</div>
-              <div className="mt-0.5 opacity-90">{t('banners.notElevatedBody')}</div>
+              <div className="font-semibold">{t('banners.serviceDisconnectedTitle')}</div>
+              <div className="mt-0.5 opacity-90">{t('banners.serviceDisconnectedBody')}</div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void restartAsAdmin()}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-700"
-          >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>{t('actions.restartAdmin')}</span>
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busyService}
+              onClick={() => void startPrivilegedService()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-700 disabled:opacity-50"
+            >
+              {busyService ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5" />
+              )}
+              <span>{t('actions.startService')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyService}
+              onClick={() => void restartAsAdmin()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/80 bg-white/80 px-2.5 py-1.5 text-xs font-medium text-amber-900 transition hover:bg-white disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900/60"
+            >
+              <span>{t('actions.restartAdmin')}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -191,7 +210,7 @@ export function Banners() {
                 <>
                   <button
                     type="button"
-                    disabled={busyEngine || !elevated}
+                    disabled={busyEngine || !canControlEngine}
                     onClick={() => void startEngine()}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >

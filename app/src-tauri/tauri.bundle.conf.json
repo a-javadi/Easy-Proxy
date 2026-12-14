@@ -3,7 +3,8 @@
     "resources": {
       "../../target/windivert-staging/WinDivert.dll": "./",
       "../../target/windivert-staging/WinDivert64.sys": "./",
-      "../../target/windivert-staging/WinDivert-LICENSE.txt": "./"
+      "../../target/windivert-staging/WinDivert-LICENSE.txt": "./",
+      "../../target/windivert-staging/easy-proxy-service.exe": "./"
     }
   }
 }

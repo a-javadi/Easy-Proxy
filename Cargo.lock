@@ -112,6 +112,7 @@ dependencies = [
  "pb-procinfo",
  "pb-proxy",
  "pb-relay",
+ "pb-service",
  "serde",
  "serde_json",
  "tauri",

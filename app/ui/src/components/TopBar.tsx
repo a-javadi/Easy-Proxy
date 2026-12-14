@@ -9,6 +9,7 @@ import {
   Moon,
   Play,
   Settings as SettingsIcon,
+  ShieldCheck,
   Square,
   Sun,
 } from 'lucide-react';
@@ -25,7 +26,10 @@ export function TopBar({ onOpenSettings, onRequestStop }: TopBarProps) {
   const { t, i18n } = useTranslation();
   const status = useAppStore((s) => s.status);
   const elevated = useAppStore((s) => s.elevated);
+  const serviceConnected = useAppStore((s) => s.serviceConnected);
+  const serviceMode = useAppStore((s) => s.serviceMode);
   const busyEngine = useAppStore((s) => s.busyEngine);
+  const canControlEngine = elevated || serviceConnected;
   const viewMode = useAppStore((s) => s.viewMode);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const stats = useAppStore((s) => s.stats);
@@ -110,6 +114,25 @@ export function TopBar({ onOpenSettings, onRequestStop }: TopBarProps) {
           )}
         </div>
 
+        {/* Service-mode indicator badge */}
+        {serviceConnected && (
+          <div
+            title={
+              serviceMode === 'helper'
+                ? t('status.helperModeTooltip')
+                : t('status.serviceModeTooltip')
+            }
+            className="hidden items-center gap-1 rounded-full bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 ring-1 ring-sky-200 sm:inline-flex dark:bg-sky-950/60 dark:text-sky-300 dark:ring-sky-900"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>
+              {serviceMode === 'helper'
+                ? t('status.helperMode')
+                : t('status.serviceMode')}
+            </span>
+          </div>
+        )}
+
         {/* Default fallback mode badge */}
         <button
           type="button"
@@ -149,9 +172,9 @@ export function TopBar({ onOpenSettings, onRequestStop }: TopBarProps) {
         ) : (
           <button
             type="button"
-            disabled={busyEngine || !elevated}
+            disabled={busyEngine || !canControlEngine}
             onClick={() => void startEngine()}
-            title={!elevated ? t('banners.notElevatedTitle') : undefined}
+            title={!canControlEngine ? t('banners.serviceDisconnectedTitle') : undefined}
             className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busyEngine || isStarting ? (

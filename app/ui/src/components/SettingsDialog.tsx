@@ -38,7 +38,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const proxyHealth = useAppStore((s) => s.proxyHealth);
   const configPath = useAppStore((s) => s.configPath);
   const logsDir = useAppStore((s) => s.logsDir);
-  const elevated = useAppStore((s) => s.elevated);
   const autostartEnabled = useAppStore((s) => s.autostartEnabled);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setAutostartEnabled = useAppStore((s) => s.setAutostartEnabled);
@@ -266,11 +265,9 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                 <span>{t('settings.autostartWithWindows')}</span>
                 {autostartBusy && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
               </label>
-              {!elevated && (
-                <p className="mt-1 text-[11px] text-amber-700 ltr:pl-6 rtl:pr-6 dark:text-amber-400">
-                  {t('settings.autostartAdminHint')}
-                </p>
-              )}
+              <p className="mt-1 text-[11px] text-slate-500 ltr:pl-6 rtl:pr-6 dark:text-slate-400">
+                {t('settings.autostartAdminHint')}
+              </p>
               {autostartError && (
                 <div
                   role="alert"

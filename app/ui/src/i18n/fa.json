@@ -7,7 +7,11 @@
     "stopped": "متوقف",
     "starting": "در حال راه‌اندازی...",
     "running": "فعال",
-    "error": "خطا"
+    "error": "خطا",
+    "serviceMode": "حالت سرویس",
+    "serviceModeTooltip": "متصل به سرویس پس‌زمینه ویندوز Easy-Proxy (رابط کاربری بدون دسترسی مدیر)",
+    "helperMode": "حالت کمکی",
+    "helperModeTooltip": "متصل به پردازش کمکی ویژه Easy-Proxy (رابط کاربری بدون دسترسی مدیر)"
   },
   "actions": {
     "start": "شروع",
@@ -32,6 +36,7 @@
     "dismiss": "بستن پیام",
     "refresh": "بروزرسانی",
     "browseExe": "انتخاب فایل .exe...",
+    "startService": "راه‌اندازی سرویس ویژه",
     "restartAdmin": "اجرا با دسترسی مدیر (Administrator)",
     "confirmStop": "توقف موتور",
     "fitView": "نمایش کامل",
@@ -202,7 +207,7 @@
     "themeLight": "روشن",
     "themeDark": "تیره",
     "autostartWithWindows": "اجرای خودکار Easy-Proxy هنگام بالا آمدن ویندوز",
-    "autostartAdminHint": "تغییر وظیفه زمان‌بندی‌شده ورود ویندوز نیاز به دسترسی Administrator دارد.",
+    "autostartAdminHint": "برنامه Easy-Proxy هنگام ورود به ویندوز برای حساب کاربری شما بدون پنجره UAC به‌صورت خودکار اجرا می‌شود.",
     "startOnLaunch": "شروع خودکار موتور هنگام باز شدن برنامه",
     "minimizeToTray": "هنگام بستن پنجره، برنامه در سینی سیستم (System Tray) کوچک شود",
     "healthCheckInterval": "بررسی دوره‌ای سلامت پراکسی‌ها",
@@ -235,6 +240,8 @@
   "banners": {
     "notElevatedTitle": "نیاز به دسترسی مدیر سیستم (Administrator)",
     "notElevatedBody": "برای بارگذاری درایور WinDivert و هدایت ترافیک برنامه‌ها، Easy-Proxy باید با دسترسی Administrator اجرا شود.",
+    "serviceDisconnectedTitle": "سرویس ویژه فعال نیست",
+    "serviceDisconnectedBody": "برای هدایت ترافیک برنامه‌ها بدون اجرای رابط کاربری با دسترسی مدیر، سرویس پس‌زمینه یا کمکی Easy-Proxy را راه‌اندازی کنید.",
     "driverFailedTitle": "درایور شبکه بارگذاری نشد",
     "driverFailedBody": "اجرای WinDivert با خطا مواجه شد. موارد زیر را بررسی کنید یا پوشه لاگ‌ها را ببینید:",
     "driverHintAntivirus": "ممکن است آنتی‌ویروس یا نرم‌افزار امنیتی فایل WinDivert64.sys را مسدود کرده باشد؛ در صورت نیاز استثنا اضافه کنید.",
@@ -277,6 +284,12 @@
     "APP_NOT_FOUND": "برنامه والد انتخاب‌شده پیدا نشد.",
     "PROXY_NOT_FOUND": "پراکسی مقصد انتخاب‌شده پیدا نشد.",
     "CHILD_RULE_NOT_FOUND": "قانون استثنای فرزند انتخاب‌شده پیدا نشد.",
+    "SERVICE_BINARY_NOT_FOUND": "فایل easy-proxy-service.exe در کنار برنامه پیدا نشد.",
+    "SERVICE_CONNECT_TIMEOUT": "زمان انتظار برای اتصال به سرویس ویژه به پایان رسید.",
+    "SERVICE_START_FAILED": "راه‌اندازی سرویس ویژه Easy-Proxy ناموفق بود.",
+    "SERVICE_TIMEOUT": "پاسخ سرویس ویژه بیش از حد طول کشید.",
+    "PIPE_DISCONNECTED": "ارتباط با سرویس ویژه قطع شد.",
+    "PROTOCOL_ERROR": "پاسخ نامعتبر از سرویس ویژه دریافت شد.",
     "GENERIC": "خطا در انجام عملیات: {{message}}"
   },
   "health": {

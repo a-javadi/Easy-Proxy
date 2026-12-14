@@ -13,6 +13,7 @@ import type {
   ProcessEntry,
   ProxyHealth,
   ProxyInput,
+  ServiceMode,
   StatsSnapshot,
   Target,
 } from '../types';
@@ -59,6 +60,8 @@ export const api = {
         config: DEFAULT_PREVIEW_CONFIG,
         status: { state: 'stopped' },
         elevated: false,
+        service_connected: false,
+        service_mode: null,
         config_path: 'preview://config.json',
         recovery_notice: null,
         logs_dir: 'preview://logs',
@@ -230,6 +233,13 @@ export const api = {
     return invoke<EngineStatus>('engine_status');
   },
 
+  async startPrivilegedService(): Promise<BootstrapInfo> {
+    if (!isTauriRuntime()) {
+      return this.getBootstrap();
+    }
+    return invoke<BootstrapInfo>('start_privileged_service');
+  },
+
   async restartAsAdmin(): Promise<void> {
     if (!isTauriRuntime()) return;
     return invoke<void>('restart_as_admin');
@@ -294,6 +304,10 @@ export const api = {
     onStats: (stats: StatsSnapshot) => void;
     onProxyHealth: (payload: { id: string; health: ProxyHealth }) => void;
     onWarning: (message: string) => void;
+    onServiceStatus?: (payload: {
+      service_connected: boolean;
+      service_mode: ServiceMode | null;
+    }) => void;
   }): Promise<() => void> {
     if (!isTauriRuntime()) return () => {};
     const unlisteners: UnlistenFn[] = await Promise.all([
@@ -306,6 +320,10 @@ export const api = {
         handlers.onProxyHealth(e.payload),
       ),
       listen<string>('easy-proxy://warning', (e) => handlers.onWarning(e.payload)),
+      listen<{ service_connected: boolean; service_mode: ServiceMode | null }>(
+        'easy-proxy://service-status',
+        (e) => handlers.onServiceStatus?.(e.payload),
+      ),
     ]);
     return () => {
       for (const unlisten of unlisteners) {

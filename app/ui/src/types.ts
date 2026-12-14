@@ -128,10 +128,14 @@ export interface StatsSnapshot {
   total_bytes_down: number;
 }
 
+export type ServiceMode = 'service' | 'helper' | 'in_process';
+
 export interface BootstrapInfo {
   config: Config;
   status: EngineStatus;
   elevated: boolean;
+  service_connected: boolean;
+  service_mode: ServiceMode | null;
   config_path: string;
   recovery_notice: string | null;
   logs_dir: string;

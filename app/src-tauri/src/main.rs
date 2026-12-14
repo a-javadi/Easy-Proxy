@@ -23,7 +23,8 @@ use crate::tray::TrayController;
 /// for `Event::Connection` so connection floods never freeze the UI, Section 11)
 /// and keeps the system tray menu label in sync with engine state.
 fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>, tray: Arc<TrayController>) {
-    let mut rx = state.engine.subscribe();
+    let mut rx = state.subscribe();
+    let mut service_rx = state.subscribe_service_status();
     tauri::async_runtime::spawn(async move {
         let mut conn_batch: Vec<ConnEvent> = Vec::with_capacity(64);
         let mut flush = tokio::time::interval(Duration::from_millis(100));
@@ -58,6 +59,15 @@ fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>, tray: Arc<Tra
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
+                changed = service_rx.changed() => {
+                    if changed.is_ok() {
+                        let (service_connected, service_mode) = service_rx.borrow().clone();
+                        let _ = app.emit("easy-proxy://service-status", serde_json::json!({
+                            "service_connected": service_connected,
+                            "service_mode": service_mode,
+                        }));
+                    }
+                }
                 _ = flush.tick() => {
                     if !conn_batch.is_empty() {
                         let batch = std::mem::take(&mut conn_batch);
@@ -73,7 +83,7 @@ fn main() {
     let _log_guard = logging::init_logging();
 
     let state = match AppState::initialize() {
-        Ok(s) => Arc::new(s),
+        Ok(s) => s,
         Err(err) => {
             error!("failed to initialize Easy-Proxy state: {err:#}");
             std::process::exit(1);
@@ -90,11 +100,7 @@ fn main() {
         .on_window_event(move |window, event| {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    let minimize = state_for_window
-                        .engine
-                        .current_config()
-                        .settings
-                        .minimize_to_tray;
+                    let minimize = state_for_window.current_config().settings.minimize_to_tray;
                     api.prevent_close();
                     if minimize {
                         let _ = window.hide();
@@ -118,9 +124,9 @@ fn main() {
             spawn_event_bridge(handle, Arc::clone(&state_for_setup), tray);
             tauri::async_runtime::spawn(Arc::clone(&state_for_setup).run_health_check_loop());
 
-            // Respect `start_engine_on_launch` only when elevated.
-            let cfg = state_for_setup.engine.current_config();
-            if cfg.settings.start_engine_on_launch && pb_procinfo::is_elevated() {
+            // Respect `start_engine_on_launch` when connected to a privileged service or elevated.
+            let cfg = state_for_setup.current_config();
+            if cfg.settings.start_engine_on_launch && state_for_setup.can_control_engine() {
                 let s = Arc::clone(&state_for_setup);
                 tauri::async_runtime::spawn(async move {
                     if let Err(err) = s.start_engine().await {
@@ -161,6 +167,7 @@ fn main() {
             commands::engine_stop,
             commands::engine_status,
             commands::check_is_elevated,
+            commands::start_privileged_service,
             commands::restart_as_admin,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
@@ -177,10 +184,10 @@ fn main() {
 
     app.run(move |_handle, event| {
         if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
-            // Ensure WinDivert handles are always cleanly stopped on exit.
+            // Ensure helper service / WinDivert handles are always cleanly stopped on exit.
             let s = Arc::clone(&state_for_exit);
             tauri::async_runtime::block_on(async move {
-                let _ = s.stop_engine().await;
+                s.shutdown_on_exit().await;
             });
         }
     });

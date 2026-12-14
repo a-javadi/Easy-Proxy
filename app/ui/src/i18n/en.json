@@ -7,7 +7,11 @@
     "stopped": "Stopped",
     "starting": "Starting...",
     "running": "Running",
-    "error": "Error"
+    "error": "Error",
+    "serviceMode": "Service mode",
+    "serviceModeTooltip": "Connected to Easy-Proxy background Windows service (non-admin UI)",
+    "helperMode": "Helper mode",
+    "helperModeTooltip": "Connected to elevated Easy-Proxy helper process (non-admin UI)"
   },
   "actions": {
     "start": "Start",
@@ -32,6 +36,7 @@
     "dismiss": "Dismiss",
     "refresh": "Refresh",
     "browseExe": "Browse for .exe...",
+    "startService": "Start privileged service",
     "restartAdmin": "Restart as Administrator",
     "confirmStop": "Stop engine",
     "fitView": "Fit view",
@@ -202,7 +207,7 @@
     "themeLight": "Light",
     "themeDark": "Dark",
     "autostartWithWindows": "Start Easy-Proxy automatically with Windows",
-    "autostartAdminHint": "Administrator privileges are required to modify the Windows logon task.",
+    "autostartAdminHint": "Launches Easy-Proxy on Windows logon for your user account without a UAC prompt.",
     "startOnLaunch": "Start engine automatically on launch",
     "minimizeToTray": "Minimize to system tray when closing window",
     "healthCheckInterval": "Periodic proxy health checks",
@@ -235,6 +240,8 @@
   "banners": {
     "notElevatedTitle": "Administrator privileges required",
     "notElevatedBody": "Easy-Proxy needs Administrator rights to load the WinDivert packet driver and route application traffic.",
+    "serviceDisconnectedTitle": "Privileged service is not running",
+    "serviceDisconnectedBody": "Start the Easy-Proxy background service or elevated helper to route application traffic without running the UI as Administrator.",
     "driverFailedTitle": "Packet driver could not be started",
     "driverFailedBody": "WinDivert failed to load. Review the troubleshooting steps below or inspect the log files:",
     "driverHintAntivirus": "Antivirus or endpoint security may be blocking WinDivert64.sys — add an exclusion if needed.",
@@ -277,6 +284,12 @@
     "APP_NOT_FOUND": "The selected parent application was not found.",
     "PROXY_NOT_FOUND": "The selected proxy destination was not found.",
     "CHILD_RULE_NOT_FOUND": "The selected child override rule was not found.",
+    "SERVICE_BINARY_NOT_FOUND": "Could not find easy-proxy-service.exe next to the application.",
+    "SERVICE_CONNECT_TIMEOUT": "Timed out waiting for the privileged service to connect.",
+    "SERVICE_START_FAILED": "Could not start the Easy-Proxy privileged service.",
+    "SERVICE_TIMEOUT": "The privileged service request timed out.",
+    "PIPE_DISCONNECTED": "Connection to the privileged service was lost.",
+    "PROTOCOL_ERROR": "Invalid response from the privileged service.",
     "GENERIC": "Operation failed: {{message}}"
   },
   "health": {
