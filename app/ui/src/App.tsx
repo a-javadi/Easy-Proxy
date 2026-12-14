@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AddAppsDialog } from './components/AddAppsDialog';
+import { AppChildrenModal } from './components/AppChildrenModal';
 import { Banners } from './components/Banners';
 import { CanvasView } from './components/CanvasView';
 import { ConnectionsDrawer } from './components/ConnectionsDrawer';
@@ -17,9 +18,11 @@ import type { Proxy } from './types';
 export function App() {
   const { t } = useTranslation();
   const initialized = useAppStore((s) => s.initialized);
+  const config = useAppStore((s) => s.config);
   const viewMode = useAppStore((s) => s.viewMode);
   const initialize = useAppStore((s) => s.initialize);
   const stopEngine = useAppStore((s) => s.stopEngine);
+  const refreshChildTree = useAppStore((s) => s.refreshChildTree);
 
   const [addAppsOpen, setAddAppsOpen] = useState(false);
   const [proxyDialogOpen, setProxyDialogOpen] = useState(false);
@@ -27,6 +30,8 @@ export function App() {
   const [deletingProxy, setDeletingProxy] = useState<Proxy | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
+  const [childModalAppId, setChildModalAppId] = useState<string | null>(null);
+  const [expandedListAppIds, setExpandedListAppIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
@@ -37,6 +42,46 @@ export function App() {
       cleanup?.();
     };
   }, [initialize]);
+
+  const childModalApp =
+    childModalAppId !== null
+      ? (config?.apps.find((a) => a.id === childModalAppId) ?? null)
+      : null;
+
+  const hasExpandedListRows =
+    viewMode === 'list' &&
+    (config?.apps.some((app) => Boolean(expandedListAppIds[app.id])) ?? false);
+  const shouldPollChildren = childModalApp !== null || hasExpandedListRows;
+
+  useEffect(() => {
+    if (!shouldPollChildren) return;
+    void refreshChildTree();
+    const timer = window.setInterval(() => {
+      void refreshChildTree();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [shouldPollChildren, refreshChildTree]);
+
+  const handleOpenChildrenModal = useCallback(
+    (appId: string) => {
+      setChildModalAppId(appId);
+      void refreshChildTree();
+    },
+    [refreshChildTree],
+  );
+
+  const handleToggleExpandApp = useCallback(
+    (appId: string) => {
+      setExpandedListAppIds((prev) => {
+        const nextExpanded = !prev[appId];
+        if (nextExpanded) {
+          void refreshChildTree();
+        }
+        return { ...prev, [appId]: nextExpanded };
+      });
+    },
+    [refreshChildTree],
+  );
 
   const handleOpenAddProxy = () => {
     setEditingProxy(null);
@@ -70,9 +115,12 @@ export function App() {
           onOpenAddProxy={handleOpenAddProxy}
           onEditProxy={handleEditProxy}
           onDeleteProxy={(proxy) => setDeletingProxy(proxy)}
+          onOpenChildren={handleOpenChildrenModal}
         />
       ) : (
         <ListView
+          expandedAppIds={expandedListAppIds}
+          onToggleExpandApp={handleToggleExpandApp}
           onOpenAddApps={() => setAddAppsOpen(true)}
           onOpenAddProxy={handleOpenAddProxy}
           onEditProxy={handleEditProxy}
@@ -83,6 +131,8 @@ export function App() {
       <ConnectionsDrawer />
 
       <AddAppsDialog open={addAppsOpen} onClose={() => setAddAppsOpen(false)} />
+
+      <AppChildrenModal app={childModalApp} onClose={() => setChildModalAppId(null)} />
 
       <ProxyDialog
         open={proxyDialogOpen}

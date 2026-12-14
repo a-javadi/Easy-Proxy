@@ -61,7 +61,10 @@
     "defaultBadge": "پیش‌فرض",
     "defaultRuleTitle": "سایر پردازش‌ها (پیش‌فرض)",
     "defaultRuleSubtitle": "اعمال روی همه برنامه‌های بدون رول",
-    "defaultSummaryPrefix": "پیش‌فرض:"
+    "defaultSummaryPrefix": "پیش‌فرض:",
+    "childTreeBtn": "درخت",
+    "childTreeTooltip": "مشاهده درخت پردازش‌های فرزند و استثناها",
+    "childTreeTooltipCounts": "پردازش‌های فرزند: {{overrides}} استثنا، {{live}} فعال، {{observed}} شناسایی‌شده"
   },
   "list": {
     "colApp": "برنامه",
@@ -140,12 +143,44 @@
   },
   "deleteProxy": {
     "title": "حذف پراکسی «{{name}}»؟",
-    "description": "{{count}} برنامه هم‌اکنون به این پراکسی متصل هستند. وضعیت آن‌ها چه شود؟",
+    "description": "{{count}} برنامه یا قانون فرزند هم‌اکنون به این پراکسی متصل هستند. وضعیت آن‌ها چه شود؟",
     "descriptionDefaultOnly": "این پراکسی هم‌اکنون به‌عنوان حالت پیش‌فرض برای تمام پردازش‌ها انتخاب شده است. پس از حذف چه شود؟",
-    "descriptionWithDefault": "این پراکسی هم حالت پیش‌فرض سیستم است و هم {{count}} برنامه به آن متصل هستند. وضعیت آن‌ها چه شود؟",
+    "descriptionWithDefault": "این پراکسی هم حالت پیش‌فرض سیستم است و هم {{count}} برنامه یا قانون فرزند به آن متصل هستند. وضعیت آن‌ها چه شود؟",
     "simpleDescription": "آیا از حذف پراکسی «{{name}}» مطمئن هستید؟",
     "removeEdges": "قطع اتصال برنامه‌ها (مسیر مستقیم — پیش‌فرض)",
     "blockApps": "مسدود کردن برنامه‌های متصل (Fail-closed)"
+  },
+  "children": {
+    "modalTitle": "پردازش‌های فرزند — {{name}}",
+    "sectionTitle": "پردازش‌های فرزند و استثناها",
+    "totalCount": "{{count}} مورد",
+    "liveCountShort": "{{count}} فعال",
+    "overrideCountShort": "{{count}} استثنا",
+    "overrideCountShort_other": "{{count}} استثنا",
+    "toggleTreeTooltip": "باز یا بسته کردن درخت پردازش‌های فرزند و استثناها",
+    "addManualBtn": "افزودن استثنای فرزند (.exe)",
+    "manualPathPlaceholder": "C:\\Path\\to\\child.exe یا child.exe",
+    "manualTargetLabel": "مقصد استثنای فرزند",
+    "includeChildrenOffWarning": "گزینه شامل شدن پردازش‌های فرزند برای {{name}} خاموش است. فرزندان از حالت پیش‌فرض سیستم پیروی می‌کنند و استثناهای زیر تا زمان فعال‌سازی اعمال نمی‌شوند.",
+    "enableInheritanceBtn": "فعال‌سازی ارث‌بری",
+    "emptyStopped": "هنوز پردازش فرزندی ثبت نشده است. موتور را شروع کنید و از برنامه استفاده کنید یا به‌صورت دستی یک فایل .exe اضافه کنید.",
+    "emptyRunning": "هنوز پردازش فرزندی برای این برنامه شناسایی نشده است. از برنامه استفاده کنید یا به‌صورت دستی یک فایل .exe اضافه کنید.",
+    "colProcess": "پردازش فرزند",
+    "colTarget": "مسیر",
+    "colOverride": "قانون",
+    "liveBadge": "فعال ({{count}})",
+    "pidsTooltip": "شناسه پردازش‌های فعال (PID): {{pids}}",
+    "recentBadge": "اخیر",
+    "lastSeenTooltip": "آخرین مشاهده: {{time}}",
+    "savedOnlyBadge": "قانون ذخیره‌شده",
+    "viaParentDepth": "از طریق {{parent}} · سطح {{depth}}",
+    "depthOnly": "سطح {{depth}}",
+    "overriddenBadge": "استثنا",
+    "globalRuleBadge": "قانون سراسری",
+    "globalRuleTooltip": "برای این فایل اجرایی یک قانون مستقل در فهرست اصلی وجود دارد و همیشه بر استثناهای فرزند اولویت دارد.",
+    "inheritParent": "ارث‌بری از والد",
+    "inheritParentTooltip": "حذف استثنا و پیروی از مسیر برنامه والد",
+    "inheritedLabel": "ارث‌بری"
   },
   "stopConfirm": {
     "title": "توقف موتور Easy-Proxy؟",
@@ -239,6 +274,9 @@
     "RELAUNCH_FAILED": "اجرای مجدد Easy-Proxy با دسترسی Administrator ناموفق بود.",
     "IMPORT_CONFIG_INVALID": "فایل انتخاب‌شده یک تنظیمات معتبر Easy-Proxy نیست.",
     "OPEN_LOGS_FAILED": "باز کردن پوشه لاگ‌ها با خطا مواجه شد.",
+    "APP_NOT_FOUND": "برنامه والد انتخاب‌شده پیدا نشد.",
+    "PROXY_NOT_FOUND": "پراکسی مقصد انتخاب‌شده پیدا نشد.",
+    "CHILD_RULE_NOT_FOUND": "قانون استثنای فرزند انتخاب‌شده پیدا نشد.",
     "GENERIC": "خطا در انجام عملیات: {{message}}"
   },
   "health": {

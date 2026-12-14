@@ -27,6 +27,7 @@ import {
   Globe,
   Layers,
   LayoutGrid,
+  ListTree,
   Loader2,
   Pencil,
   Plus,
@@ -104,8 +105,12 @@ interface AppNodeData extends Record<string, unknown> {
   icon: string | null | undefined;
   loopGuarded: boolean;
   highlighted: boolean;
+  overrideCount: number;
+  liveChildCount: number;
+  observedChildCount: number;
   uiDir: 'rtl' | 'ltr';
   onToggleChildren: (appId: string, next: boolean) => void;
+  onOpenChildren: (appId: string) => void;
   onRemove: (appId: string) => void;
 }
 
@@ -140,7 +145,28 @@ type RouteNode = AppFlowNode | DefaultRuleFlowNode | ProxyFlowNode | SpecialFlow
 
 function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
   const { t } = useTranslation();
-  const { app, icon, loopGuarded, highlighted, uiDir, onToggleChildren, onRemove } = data;
+  const {
+    app,
+    icon,
+    loopGuarded,
+    highlighted,
+    overrideCount,
+    liveChildCount,
+    observedChildCount,
+    uiDir,
+    onToggleChildren,
+    onOpenChildren,
+    onRemove,
+  } = data;
+
+  const treeTitle =
+    overrideCount > 0 || liveChildCount > 0 || observedChildCount > 0
+      ? t('canvas.childTreeTooltipCounts', {
+          overrides: overrideCount,
+          live: liveChildCount,
+          observed: observedChildCount,
+        })
+      : t('canvas.childTreeTooltip');
 
   return (
     <div
@@ -190,23 +216,50 @@ function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
         </button>
       </div>
 
-      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleChildren(app.id, !app.include_children);
-          }}
-          title={t('canvas.includeChildren')}
-          className={`nodrag inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium transition ${
-            app.include_children
-              ? 'bg-blue-50 text-blue-700 ring-1 ring-blue-200/80 dark:bg-blue-950/50 dark:text-blue-300 dark:ring-blue-900'
-              : 'bg-slate-100 text-slate-500 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-400'
-          }`}
-        >
-          <GitFork className="h-3 w-3" />
-          <span>{t('canvas.childrenShort')}</span>
-        </button>
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleChildren(app.id, !app.include_children);
+            }}
+            title={t('canvas.includeChildren')}
+            className={`nodrag inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium transition ${
+              app.include_children
+                ? 'bg-blue-50 text-blue-700 ring-1 ring-blue-200/80 dark:bg-blue-950/50 dark:text-blue-300 dark:ring-blue-900'
+                : 'bg-slate-100 text-slate-500 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-400'
+            }`}
+          >
+            <GitFork className="h-3 w-3" />
+            <span>{t('canvas.childrenShort')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenChildren(app.id);
+            }}
+            title={treeTitle}
+            aria-label={treeTitle}
+            className="nodrag inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/50 dark:hover:text-indigo-300"
+          >
+            <ListTree className="h-3 w-3" />
+            <span>{t('canvas.childTreeBtn')}</span>
+            {overrideCount > 0 && (
+              <span className="rounded-full bg-indigo-100 px-1.5 py-0 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                {overrideCount}
+              </span>
+            )}
+            {liveChildCount > 0 && (
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                <span>{liveChildCount}</span>
+              </span>
+            )}
+          </button>
+        </div>
 
         {loopGuarded && (
           <span
@@ -431,6 +484,7 @@ interface CanvasInnerProps {
   onOpenAddProxy: () => void;
   onEditProxy: (proxy: Proxy) => void;
   onDeleteProxy: (proxy: Proxy) => void;
+  onOpenChildren: (appId: string) => void;
 }
 
 function CanvasInner({
@@ -438,6 +492,7 @@ function CanvasInner({
   onOpenAddProxy,
   onEditProxy,
   onDeleteProxy,
+  onOpenChildren,
 }: CanvasInnerProps) {
   const { t, i18n } = useTranslation();
   const uiDir: 'rtl' | 'ltr' = i18n.language === 'fa' ? 'rtl' : 'ltr';
@@ -446,6 +501,7 @@ function CanvasInner({
   const config = useAppStore((s) => s.config);
   const status = useAppStore((s) => s.status);
   const iconCache = useAppStore((s) => s.iconCache);
+  const childTreeByApp = useAppStore((s) => s.childTreeByApp);
   const proxyHealth = useAppStore((s) => s.proxyHealth);
   const testingProxyIds = useAppStore((s) => s.testingProxyIds);
   const testingAllProxies = useAppStore((s) => s.testingAllProxies);
@@ -530,6 +586,7 @@ function CanvasInner({
     filteredApps.forEach((app, idx) => {
       const pos = app.canvas ? { x: app.canvas[0], y: app.canvas[1] } : { x: 40, y: 176 + idx * 116 };
       const key = getNormalizedExeKey(app.exe_path);
+      const childNodes = childTreeByApp[app.id] ?? [];
       nextNodes.push({
         id: appNodeId(app.id),
         type: 'appNode',
@@ -539,8 +596,12 @@ function CanvasInner({
           icon: iconCache[key],
           loopGuarded: Boolean(loopGuardExes[key]),
           highlighted: highlightedAppId === app.id,
+          overrideCount: (app.child_rules ?? []).length,
+          liveChildCount: childNodes.filter((c) => c.is_running).length,
+          observedChildCount: childNodes.length,
           uiDir,
           onToggleChildren: handleToggleChildren,
+          onOpenChildren,
           onRemove: handleRemoveApp,
         },
       });
@@ -646,6 +707,7 @@ function CanvasInner({
     config,
     filteredApps,
     iconCache,
+    childTreeByApp,
     proxyHealth,
     testingProxyIds,
     loopGuardExes,
@@ -655,6 +717,7 @@ function CanvasInner({
     status.state,
     uiDir,
     handleToggleChildren,
+    onOpenChildren,
     handleRemoveApp,
     handleTestProxy,
     onEditProxy,

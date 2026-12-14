@@ -19,6 +19,7 @@ interface TargetSelectProps {
   proxyHealth?: Record<string, ProxyHealth>;
   ariaLabel: string;
   className?: string;
+  disabled?: boolean;
   onChange: (target: Target) => void;
 }
 
@@ -28,6 +29,7 @@ export function TargetSelect({
   proxyHealth = {},
   ariaLabel,
   className,
+  disabled = false,
   onChange,
 }: TargetSelectProps) {
   const { t } = useTranslation();
@@ -39,6 +41,7 @@ export function TargetSelect({
     <select
       aria-label={ariaLabel}
       value={selectVal}
+      disabled={disabled}
       onChange={(e) => onChange(selectValueToTarget(e.target.value))}
       className={className}
     >

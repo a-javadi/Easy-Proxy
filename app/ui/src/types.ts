@@ -15,6 +15,13 @@ export type Target =
   | { type: 'block' }
   | { type: 'proxy'; proxy_id: string };
 
+export interface ChildRule {
+  id: string;
+  exe_path: string;
+  display_name: string;
+  target: Target;
+}
+
 export interface AppEntry {
   id: string;
   exe_path: string;
@@ -22,6 +29,26 @@ export interface AppEntry {
   include_children: boolean;
   target: Target;
   canvas?: [number, number];
+  child_rules?: ChildRule[];
+}
+
+export interface ChildProcessNode {
+  exe_path: string;
+  exe_key: string;
+  display_name: string;
+  parent_exe_path: string | null;
+  depth: number;
+  active_pids: number[];
+  is_running: boolean;
+  last_seen: string;
+  override_rule_id: string | null;
+  effective_target: Target;
+  has_global_rule: boolean;
+}
+
+export interface AppChildGroup {
+  app_id: string;
+  children: ChildProcessNode[];
 }
 
 export type Ipv6Policy = 'redirect' | 'block' | 'direct';

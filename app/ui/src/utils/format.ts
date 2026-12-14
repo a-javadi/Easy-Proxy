@@ -25,3 +25,7 @@ export function exeBasename(exePath: string): string {
   const parts = exePath.split(/[\\/]/);
   return parts[parts.length - 1] || exePath;
 }
+
+export function normalizeExeKey(exePath: string): string {
+  return exePath.trim().replace(/^\\\\\?\\/, '').replace(/\//g, '\\').toLowerCase();
+}

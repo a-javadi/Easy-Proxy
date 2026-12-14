@@ -61,7 +61,10 @@
     "defaultBadge": "Default",
     "defaultRuleTitle": "All other processes",
     "defaultRuleSubtitle": "Fallback when an app has no rule",
-    "defaultSummaryPrefix": "Default:"
+    "defaultSummaryPrefix": "Default:",
+    "childTreeBtn": "Tree",
+    "childTreeTooltip": "Inspect child process tree and overrides",
+    "childTreeTooltipCounts": "Child processes: {{overrides}} override(s), {{live}} live, {{observed}} observed"
   },
   "list": {
     "colApp": "Application",
@@ -140,12 +143,44 @@
   },
   "deleteProxy": {
     "title": "Delete proxy \"{{name}}\"?",
-    "description": "{{count}} connected app(s) currently route through this proxy. Choose what should happen to them:",
+    "description": "{{count}} connected app or child rule(s) currently route through this proxy. Choose what should happen to them:",
     "descriptionDefaultOnly": "This proxy is currently selected as your Default mode for all other processes. Choose what should replace it:",
-    "descriptionWithDefault": "This proxy is used as your Default mode and by {{count}} connected app(s). Choose what should happen to them:",
+    "descriptionWithDefault": "This proxy is used as your Default mode and by {{count}} connected app or child rule(s). Choose what should happen to them:",
     "simpleDescription": "Are you sure you want to delete \"{{name}}\"?",
     "removeEdges": "Disconnect apps (route Direct — default)",
     "blockApps": "Block those apps (fail closed)"
+  },
+  "children": {
+    "modalTitle": "Child processes — {{name}}",
+    "sectionTitle": "Child processes & overrides",
+    "totalCount": "{{count}} total",
+    "liveCountShort": "{{count}} live",
+    "overrideCountShort": "{{count}} override",
+    "overrideCountShort_other": "{{count}} overrides",
+    "toggleTreeTooltip": "Expand or collapse child processes and overrides",
+    "addManualBtn": "Add child override (.exe)",
+    "manualPathPlaceholder": "C:\\Path\\to\\child.exe or child.exe",
+    "manualTargetLabel": "Child override destination",
+    "includeChildrenOffWarning": "Child inheritance is disabled for {{name}}. Child processes follow the global Default mode and overrides below won't apply until enabled.",
+    "enableInheritanceBtn": "Enable inheritance",
+    "emptyStopped": "No child processes recorded yet. Start the engine and use this app to observe children, or add a manual .exe override.",
+    "emptyRunning": "No child processes observed for this app yet. Use the app to detect child processes, or add a manual .exe override.",
+    "colProcess": "Child process",
+    "colTarget": "Route",
+    "colOverride": "Rule",
+    "liveBadge": "Live ({{count}})",
+    "pidsTooltip": "Active PIDs: {{pids}}",
+    "recentBadge": "Recent",
+    "lastSeenTooltip": "Last seen at {{time}}",
+    "savedOnlyBadge": "Saved rule",
+    "viaParentDepth": "via {{parent}} · L{{depth}}",
+    "depthOnly": "L{{depth}}",
+    "overriddenBadge": "Overridden",
+    "globalRuleBadge": "Global rule",
+    "globalRuleTooltip": "A top-level rule exists for this executable and always takes precedence over per-parent child overrides.",
+    "inheritParent": "Inherit parent",
+    "inheritParentTooltip": "Remove override and inherit parent's route",
+    "inheritedLabel": "Inherited"
   },
   "stopConfirm": {
     "title": "Stop Easy-Proxy engine?",
@@ -239,6 +274,9 @@
     "RELAUNCH_FAILED": "Could not relaunch Easy-Proxy with Administrator privileges.",
     "IMPORT_CONFIG_INVALID": "The selected file is not a valid Easy-Proxy configuration.",
     "OPEN_LOGS_FAILED": "Could not open the logs folder.",
+    "APP_NOT_FOUND": "The selected parent application was not found.",
+    "PROXY_NOT_FOUND": "The selected proxy destination was not found.",
+    "CHILD_RULE_NOT_FOUND": "The selected child override rule was not found.",
     "GENERIC": "Operation failed: {{message}}"
   },
   "health": {
