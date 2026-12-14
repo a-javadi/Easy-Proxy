@@ -1,12 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, AppWindow, Layers, Loader2, Plus, Search, Trash2, Zap } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  AppWindow,
+  ChevronDown,
+  ChevronRight,
+  Layers,
+  ListTree,
+  Loader2,
+  Plus,
+  Search,
+  Trash2,
+  Zap,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
 import type { Proxy } from '../types';
+import { AppChildrenPanel } from './AppChildrenModal';
 import { ProxyHealthBadge } from './ProxyHealthBadge';
 import { TargetSelect } from './TargetSelect';
 
 interface ListViewProps {
+  expandedAppIds: Record<string, boolean>;
+  onToggleExpandApp: (appId: string) => void;
   onOpenAddApps: () => void;
   onOpenAddProxy: () => void;
   onEditProxy: (proxy: Proxy) => void;
@@ -14,6 +29,8 @@ interface ListViewProps {
 }
 
 export function ListView({
+  expandedAppIds,
+  onToggleExpandApp,
   onOpenAddApps,
   onOpenAddProxy,
   onEditProxy,
@@ -22,6 +39,7 @@ export function ListView({
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
   const iconCache = useAppStore((s) => s.iconCache);
+  const childTreeByApp = useAppStore((s) => s.childTreeByApp);
   const loopGuardExes = useAppStore((s) => s.loopGuardExes);
   const proxyHealth = useAppStore((s) => s.proxyHealth);
   const testingProxyIds = useAppStore((s) => s.testingProxyIds);
@@ -181,87 +199,145 @@ export function ListView({
                     const icon = iconCache[key];
                     const loopGuarded = Boolean(loopGuardExes[key]);
                     const isHighlighted = highlightedAppId === app.id;
+                    const childNodes = childTreeByApp[app.id] ?? [];
+                    const overrideCount = (app.child_rules ?? []).length;
+                    const liveChildCount = childNodes.filter((c) => c.is_running).length;
+                    const observedChildCount = childNodes.length;
+                    const isExpanded = Boolean(expandedAppIds[app.id]);
 
                     return (
-                      <tr
-                        key={app.id}
-                        ref={(el) => {
-                          if (el) {
-                            rowRefs.current.set(app.id, el);
-                          } else {
-                            rowRefs.current.delete(app.id);
-                          }
-                        }}
-                        className={`transition ${
-                          isHighlighted
-                            ? 'bg-blue-50/90 ring-2 ring-inset ring-blue-500 dark:bg-blue-950/50 dark:ring-blue-400'
-                            : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/40'
-                        }`}
-                      >
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-3">
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800">
-                              {icon ? (
-                                <img src={icon} alt="" className="h-5 w-5 object-contain" />
-                              ) : (
-                                <AppWindow className="h-4 w-4 text-slate-500" />
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
-                                <span className="truncate">{app.display_name}</span>
-                                {loopGuarded && (
-                                  <span
-                                    title={t('canvas.loopGuardTooltip')}
-                                    className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300"
-                                  >
-                                    <AlertTriangle className="h-3 w-3" />
-                                    <span>{t('canvas.loopGuardBadge')}</span>
-                                  </span>
+                      <Fragment key={app.id}>
+                        <tr
+                          ref={(el) => {
+                            if (el) {
+                              rowRefs.current.set(app.id, el);
+                            } else {
+                              rowRefs.current.delete(app.id);
+                            }
+                          }}
+                          className={`transition ${
+                            isHighlighted
+                              ? 'bg-blue-50/90 ring-2 ring-inset ring-blue-500 dark:bg-blue-950/50 dark:ring-blue-400'
+                              : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/40'
+                          }`}
+                        >
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800">
+                                {icon ? (
+                                  <img src={icon} alt="" className="h-5 w-5 object-contain" />
+                                ) : (
+                                  <AppWindow className="h-4 w-4 text-slate-500" />
                                 )}
                               </div>
-                              <div
-                                dir="ltr"
-                                className="max-w-md truncate font-mono text-[11px] text-slate-500 dark:text-slate-400"
-                                title={app.exe_path}
-                              >
-                                {app.exe_path}
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
+                                  <span className="truncate">{app.display_name}</span>
+                                  {loopGuarded && (
+                                    <span
+                                      title={t('canvas.loopGuardTooltip')}
+                                      className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300"
+                                    >
+                                      <AlertTriangle className="h-3 w-3" />
+                                      <span>{t('canvas.loopGuardBadge')}</span>
+                                    </span>
+                                  )}
+                                </div>
+                                <div
+                                  dir="ltr"
+                                  className="max-w-md truncate font-mono text-[11px] text-slate-500 dark:text-slate-400"
+                                  title={app.exe_path}
+                                >
+                                  {app.exe_path}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <TargetSelect
-                            ariaLabel={`${app.display_name} ${t('list.colTarget')}`}
-                            value={app.target}
-                            proxies={proxies}
-                            proxyHealth={proxyHealth}
-                            onChange={(target) => void setAppTarget(app.id, target)}
-                            className="w-56 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                          />
-                        </td>
-                        <td className="px-4 py-3">
-                          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                            <input
-                              type="checkbox"
-                              checked={app.include_children}
-                              onChange={(e) => void setAppChildren(app.id, e.target.checked)}
-                              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                          </td>
+                          <td className="px-4 py-3">
+                            <TargetSelect
+                              ariaLabel={`${app.display_name} ${t('list.colTarget')}`}
+                              value={app.target}
+                              proxies={proxies}
+                              proxyHealth={proxyHealth}
+                              onChange={(target) => void setAppTarget(app.id, target)}
+                              className="w-56 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                             />
-                            <span>{t('canvas.childrenShort')}</span>
-                          </label>
-                        </td>
-                        <td className="px-4 py-3 text-end">
-                          <button
-                            type="button"
-                            onClick={() => void removeApp(app.id)}
-                            aria-label={t('actions.delete')}
-                            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </td>
-                      </tr>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                                <input
+                                  type="checkbox"
+                                  checked={app.include_children}
+                                  onChange={(e) => void setAppChildren(app.id, e.target.checked)}
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                />
+                                <span>{t('canvas.childrenShort')}</span>
+                              </label>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleExpandApp(app.id);
+                                }}
+                                aria-expanded={isExpanded}
+                                title={t('children.toggleTreeTooltip')}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                                  isExpanded
+                                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                                }`}
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
+                                )}
+                                <ListTree className="h-3 w-3" />
+                                {overrideCount > 0 && (
+                                  <span className="rounded-full bg-indigo-100 px-1.5 py-0 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/80 dark:text-indigo-200">
+                                    {t('children.overrideCountShort', { count: overrideCount })}
+                                  </span>
+                                )}
+                                {liveChildCount > 0 && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-1.5 py-0 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-900/80 dark:text-emerald-200">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                    <span>
+                                      {t('children.liveCountShort', { count: liveChildCount })}
+                                    </span>
+                                  </span>
+                                )}
+                                {overrideCount === 0 &&
+                                  liveChildCount === 0 &&
+                                  observedChildCount > 0 && (
+                                    <span className="rounded-full bg-slate-100 px-1.5 py-0 text-[10px] font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+                                      {observedChildCount}
+                                    </span>
+                                  )}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-end">
+                            <button
+                              type="button"
+                              onClick={() => void removeApp(app.id)}
+                              aria-label={t('actions.delete')}
+                              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </td>
+                        </tr>
+
+                        {isExpanded && (
+                          <tr className="bg-slate-50/75 dark:bg-slate-950/60">
+                            <td colSpan={4} className="py-3 pe-4 ps-12">
+                              <AppChildrenPanel app={app} variant="inline" />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>

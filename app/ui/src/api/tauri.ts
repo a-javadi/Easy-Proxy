@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AddAppInput,
+  AppChildGroup,
   AppPositionUpdate,
   BootstrapInfo,
   Config,
@@ -15,6 +16,7 @@ import type {
   StatsSnapshot,
   Target,
 } from '../types';
+import { normalizeExeKey } from '../utils/format';
 
 declare global {
   interface Window {
@@ -148,6 +150,72 @@ export const api = {
 
   async setAppPositions(positions: AppPositionUpdate[]): Promise<Config> {
     return invoke<Config>('set_app_positions', { positions });
+  },
+
+  async getAppChildrenTree(): Promise<AppChildGroup[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<AppChildGroup[]>('get_app_children_tree');
+  },
+
+  async setChildRule(
+    parentAppId: string,
+    exePath: string,
+    displayName: string | null,
+    target: Target,
+  ): Promise<Config> {
+    if (!isTauriRuntime()) {
+      return {
+        ...DEFAULT_PREVIEW_CONFIG,
+        apps: DEFAULT_PREVIEW_CONFIG.apps.map((app) => {
+          if (app.id !== parentAppId) return app;
+          const existing = app.child_rules ?? [];
+          const norm = normalizeExeKey(exePath);
+          const idx = existing.findIndex((r) => normalizeExeKey(r.exe_path) === norm);
+          const resolvedName =
+            displayName?.trim() || exePath.split(/[\\/]/).pop() || exePath;
+          const nextRules =
+            idx >= 0
+              ? existing.map((r, i) =>
+                  i === idx
+                    ? { ...r, exe_path: exePath, display_name: resolvedName, target }
+                    : r,
+                )
+              : [
+                  ...existing,
+                  {
+                    id: `preview-${Date.now()}`,
+                    exe_path: exePath,
+                    display_name: resolvedName,
+                    target,
+                  },
+                ];
+          return { ...app, child_rules: nextRules };
+        }),
+      };
+    }
+    return invoke<Config>('set_child_rule', {
+      parentAppId,
+      exePath,
+      displayName,
+      target,
+    });
+  },
+
+  async removeChildRule(parentAppId: string, ruleId: string): Promise<Config> {
+    if (!isTauriRuntime()) {
+      return {
+        ...DEFAULT_PREVIEW_CONFIG,
+        apps: DEFAULT_PREVIEW_CONFIG.apps.map((app) =>
+          app.id === parentAppId
+            ? {
+                ...app,
+                child_rules: (app.child_rules ?? []).filter((r) => r.id !== ruleId),
+              }
+            : app,
+        ),
+      };
+    }
+    return invoke<Config>('remove_child_rule', { parentAppId, ruleId });
   },
 
   async engineStart(): Promise<EngineStatus> {

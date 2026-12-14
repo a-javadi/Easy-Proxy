@@ -9,6 +9,7 @@ import {
   isCommandError,
   type AddAppInput,
   type AppPositionUpdate,
+  type ChildProcessNode,
   type Config,
   type ConnEvent,
   type DeleteProxyMode,
@@ -19,6 +20,7 @@ import {
   type StatsSnapshot,
   type Target,
 } from '../types';
+import { normalizeExeKey } from '../utils/format';
 
 export type BannerKind = 'error' | 'warning' | 'info' | 'success';
 
@@ -45,6 +47,7 @@ interface AppStore {
   busyEngine: boolean;
   viewMode: ViewMode;
   iconCache: Record<string, string | null>;
+  childTreeByApp: Record<string, ChildProcessNode[]>;
   proxyHealth: Record<string, ProxyHealth>;
   testingProxyIds: Record<string, boolean>;
   testingAllProxies: boolean;
@@ -79,6 +82,14 @@ interface AppStore {
   setDefaultTarget: (target: Target) => Promise<void>;
   setAppChildren: (appId: string, includeChildren: boolean) => Promise<void>;
   setAppPositions: (positions: AppPositionUpdate[]) => Promise<void>;
+  refreshChildTree: () => Promise<void>;
+  setChildRule: (
+    parentAppId: string,
+    exePath: string,
+    displayName: string | null,
+    target: Target,
+  ) => Promise<void>;
+  removeChildRule: (parentAppId: string, ruleId: string) => Promise<void>;
 
   addProxy: (input: ProxyInput) => Promise<void>;
   updateProxy: (id: string, input: ProxyInput) => Promise<void>;
@@ -100,13 +111,13 @@ const connSlotMap = new Map<number, number>();
 let connBaseSlot = 0;
 let highlightTimer: number | null = null;
 
-function normalizeKey(exePath: string): string {
-  return exePath.replace(/\//g, '\\').toLowerCase();
-}
-
 function normalizeConfig(cfg: Config): Config {
   return {
     ...cfg,
+    apps: (cfg.apps ?? []).map((app) => ({
+      ...app,
+      child_rules: app.child_rules ?? [],
+    })),
     settings: {
       ...cfg.settings,
       default_target: cfg.settings.default_target ?? { type: 'direct' },
@@ -201,6 +212,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   busyEngine: false,
   viewMode: 'canvas',
   iconCache: {},
+  childTreeByApp: {},
   proxyHealth: {},
   testingProxyIds: {},
   testingAllProxies: false,
@@ -256,7 +268,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
     for (const app of config.apps) {
       get().ensureIcon(app.exe_path);
+      for (const rule of app.child_rules ?? []) {
+        get().ensureIcon(rule.exe_path);
+      }
     }
+    void get().refreshChildTree();
 
     const unsubscribe = await api.subscribeEvents({
       onEngineState: (status) => {
@@ -344,7 +360,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
             });
           } else if (lower.includes('loop guard')) {
             for (const app of s.config?.apps ?? []) {
-              const norm = normalizeKey(app.exe_path);
+              const norm = normalizeExeKey(app.exe_path);
               const file = norm.split('\\').pop() ?? norm;
               if (lower.includes(norm) || lower.includes(file)) {
                 loopGuardExes[norm] = true;
@@ -382,7 +398,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   ensureIcon: (exePath) => {
     if (!exePath) return;
-    const key = normalizeKey(exePath);
+    const key = normalizeExeKey(exePath);
     const { iconCache } = get();
     if (key in iconCache || inflightIcons.has(key)) return;
     inflightIcons.add(key);
@@ -429,6 +445,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         status,
         banners: s.banners.filter((b) => b.id !== 'engine-error' && b.id !== 'watchdog'),
       }));
+      void get().refreshChildTree();
     } catch (err) {
       const parsed = extractError(err);
       const code = classifyEngineErrorCode(parsed.code, parsed.message);
@@ -452,6 +469,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       const status = await api.engineStop();
       set({ status, stats: null });
+      void get().refreshChildTree();
     } catch (err) {
       set({ lastError: extractError(err) });
     } finally {
@@ -495,6 +513,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       for (const app of config.apps) {
         get().ensureIcon(app.exe_path);
       }
+      void get().refreshChildTree();
     } catch (err) {
       set({ lastError: extractError(err) });
       throw err;
@@ -504,7 +523,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
   async removeApp(appId) {
     try {
       const config = normalizeConfig(await api.removeApp(appId));
-      set({ config, lastError: null });
+      set((s) => {
+        const nextTree = { ...s.childTreeByApp };
+        delete nextTree[appId];
+        return { config, childTreeByApp: nextTree, lastError: null };
+      });
+      void get().refreshChildTree();
     } catch (err) {
       set({ lastError: extractError(err) });
     }
@@ -523,6 +547,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       const config = normalizeConfig(await api.setAppTarget(appId, target));
       set({ config, lastError: null });
+      void get().refreshChildTree();
     } catch (err) {
       set({ config: prev, lastError: extractError(err) });
     }
@@ -553,6 +578,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       const config = normalizeConfig(await api.setAppChildren(appId, includeChildren));
       set({ config, lastError: null });
+      void get().refreshChildTree();
     } catch (err) {
       set({ lastError: extractError(err) });
     }
@@ -565,6 +591,47 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set({ config });
     } catch (err) {
       set({ lastError: extractError(err) });
+    }
+  },
+
+  async refreshChildTree() {
+    try {
+      const groups = await api.getAppChildrenTree();
+      const next: Record<string, ChildProcessNode[]> = {};
+      for (const group of groups) {
+        next[group.app_id] = group.children;
+        for (const child of group.children) {
+          get().ensureIcon(child.exe_path);
+        }
+      }
+      set({ childTreeByApp: next });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+    }
+  },
+
+  async setChildRule(parentAppId, exePath, displayName, target) {
+    try {
+      const config = normalizeConfig(
+        await api.setChildRule(parentAppId, exePath, displayName, target),
+      );
+      set({ config, lastError: null });
+      get().ensureIcon(exePath);
+      await get().refreshChildTree();
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    }
+  },
+
+  async removeChildRule(parentAppId, ruleId) {
+    try {
+      const config = normalizeConfig(await api.removeChildRule(parentAppId, ruleId));
+      set({ config, lastError: null });
+      await get().refreshChildTree();
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
     }
   },
 
@@ -596,6 +663,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         delete nextHealth[id];
         return { config, proxyHealth: nextHealth, lastError: null };
       });
+      void get().refreshChildTree();
     } catch (err) {
       set({ lastError: extractError(err) });
     }
@@ -745,7 +813,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
       for (const app of normalized.apps) {
         get().ensureIcon(app.exe_path);
+        for (const rule of app.child_rules ?? []) {
+          get().ensureIcon(rule.exe_path);
+        }
       }
+      void get().refreshChildTree();
       return normalized;
     } catch (err) {
       set({ lastError: extractError(err) });
@@ -755,5 +827,5 @@ export const useAppStore = create<AppStore>((set, get) => ({
 }));
 
 export function getNormalizedExeKey(exePath: string): string {
-  return normalizeKey(exePath);
+  return normalizeExeKey(exePath);
 }

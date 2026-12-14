@@ -19,9 +19,14 @@ export function DeleteProxyDialog({ proxy, onClose }: DeleteProxyDialogProps) {
 
   if (!proxy) return null;
 
-  const connectedCount = (config?.apps ?? []).filter(
-    (a) => a.target.type === 'proxy' && a.target.proxy_id === proxy.id,
-  ).length;
+  const connectedCount = (config?.apps ?? []).reduce((total, app) => {
+    const appMatches =
+      app.target.type === 'proxy' && app.target.proxy_id === proxy.id ? 1 : 0;
+    const childMatches = (app.child_rules ?? []).filter(
+      (rule) => rule.target.type === 'proxy' && rule.target.proxy_id === proxy.id,
+    ).length;
+    return total + appMatches + childMatches;
+  }, 0);
   const usedAsDefault =
     config?.settings.default_target.type === 'proxy' &&
     config.settings.default_target.proxy_id === proxy.id;
