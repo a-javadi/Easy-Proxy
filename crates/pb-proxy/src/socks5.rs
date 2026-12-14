@@ -16,6 +16,110 @@ const ATYP_IPV4: u8 = 0x01;
 const ATYP_DOMAIN: u8 = 0x03;
 const ATYP_IPV6: u8 = 0x04;
 
+/// Selected SOCKS5 authentication subnegotiation method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Socks5AuthMethod {
+    None,
+    UserPass,
+}
+
+/// Address type advertised in a SOCKS5 `CONNECT` reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Socks5ReplyAddrKind {
+    Ipv4,
+    Ipv6,
+    Domain,
+}
+
+/// Parses a 2-byte SOCKS5 method selection reply (`[VER, METHOD]`).
+/// Returns `Ok(None)` if fewer than 2 bytes are buffered.
+pub fn parse_method_reply(
+    buf: &[u8],
+    has_credentials: bool,
+) -> Result<Option<Socks5AuthMethod>, ProxyError> {
+    if buf.len() < 2 {
+        return Ok(None);
+    }
+    if buf[0] != SOCKS_VERSION {
+        return Err(ProxyError::Socks5Protocol(format!(
+            "unexpected SOCKS version {}",
+            buf[0]
+        )));
+    }
+    match buf[1] {
+        AUTH_NONE => Ok(Some(Socks5AuthMethod::None)),
+        AUTH_USERPASS => {
+            if !has_credentials {
+                return Err(ProxyError::Socks5AuthFailed);
+            }
+            Ok(Some(Socks5AuthMethod::UserPass))
+        }
+        AUTH_NO_ACCEPTABLE => Err(ProxyError::Socks5AuthFailed),
+        other => Err(ProxyError::Socks5Protocol(format!(
+            "unsupported auth method {other:#04x}"
+        ))),
+    }
+}
+
+/// Parses a 2-byte RFC 1929 username/password subnegotiation reply (`[VER=1, STATUS]`).
+/// Returns `Ok(None)` if fewer than 2 bytes are buffered.
+pub fn parse_userpass_reply(buf: &[u8]) -> Result<Option<()>, ProxyError> {
+    if buf.len() < 2 {
+        return Ok(None);
+    }
+    if buf[0] != 0x01 || buf[1] != 0x00 {
+        return Err(ProxyError::Socks5AuthFailed);
+    }
+    Ok(Some(()))
+}
+
+/// Validates the 4-byte fixed header of a SOCKS5 `CONNECT` reply (`[VER, REP, RSV, ATYP]`).
+pub fn parse_connect_reply_header(hdr: [u8; 4]) -> Result<Socks5ReplyAddrKind, ProxyError> {
+    if hdr[0] != SOCKS_VERSION {
+        return Err(ProxyError::Socks5Protocol(format!(
+            "unexpected reply version {}",
+            hdr[0]
+        )));
+    }
+    if hdr[1] != 0x00 {
+        return Err(ProxyError::Socks5Reply {
+            code: hdr[1],
+            message: reply_code_message(hdr[1]),
+        });
+    }
+    match hdr[3] {
+        ATYP_IPV4 => Ok(Socks5ReplyAddrKind::Ipv4),
+        ATYP_IPV6 => Ok(Socks5ReplyAddrKind::Ipv6),
+        ATYP_DOMAIN => Ok(Socks5ReplyAddrKind::Domain),
+        other => Err(ProxyError::Socks5Protocol(format!(
+            "invalid ATYP in reply: {other:#04x}"
+        ))),
+    }
+}
+
+/// Parses a complete SOCKS5 `CONNECT` reply from `buf`, returning `Ok(Some(consumed_len))`
+/// on a valid complete reply, `Ok(None)` if more bytes are required, or `Err` on protocol/reply error.
+pub fn parse_connect_reply(buf: &[u8]) -> Result<Option<usize>, ProxyError> {
+    if buf.len() < 4 {
+        return Ok(None);
+    }
+    let kind = parse_connect_reply_header([buf[0], buf[1], buf[2], buf[3]])?;
+    let total_len = match kind {
+        Socks5ReplyAddrKind::Ipv4 => 10,
+        Socks5ReplyAddrKind::Ipv6 => 22,
+        Socks5ReplyAddrKind::Domain => {
+            if buf.len() < 5 {
+                return Ok(None);
+            }
+            7usize + usize::from(buf[4])
+        }
+    };
+    if buf.len() < total_len {
+        return Ok(None);
+    }
+    Ok(Some(total_len))
+}
+
 pub async fn handshake(
     mut stream: TcpStream,
     target: &ProxyTarget,
@@ -39,24 +143,13 @@ pub async fn handshake(
 
     let mut method_resp = [0u8; 2];
     stream.read_exact(&mut method_resp).await?;
-    if method_resp[0] != SOCKS_VERSION {
-        return Err(ProxyError::Socks5Protocol(format!(
-            "unexpected SOCKS version {}",
-            method_resp[0]
-        )));
-    }
-
-    match method_resp[1] {
-        AUTH_NONE => {}
-        AUTH_USERPASS => {
+    let method = parse_method_reply(&method_resp, credentials.is_some())?
+        .ok_or_else(|| ProxyError::Socks5Protocol("truncated method reply".into()))?;
+    match method {
+        Socks5AuthMethod::None => {}
+        Socks5AuthMethod::UserPass => {
             let creds = credentials.ok_or(ProxyError::Socks5AuthFailed)?;
             authenticate_userpass(&mut stream, creds).await?;
-        }
-        AUTH_NO_ACCEPTABLE => return Err(ProxyError::Socks5AuthFailed),
-        other => {
-            return Err(ProxyError::Socks5Protocol(format!(
-                "unsupported auth method {other:#04x}"
-            )));
         }
     }
 
@@ -92,39 +185,23 @@ pub async fn handshake(
     // 3. CONNECT reply
     let mut hdr = [0u8; 4];
     stream.read_exact(&mut hdr).await?;
-    if hdr[0] != SOCKS_VERSION {
-        return Err(ProxyError::Socks5Protocol(format!(
-            "unexpected reply version {}",
-            hdr[0]
-        )));
-    }
-    if hdr[1] != 0x00 {
-        return Err(ProxyError::Socks5Reply {
-            code: hdr[1],
-            message: reply_code_message(hdr[1]),
-        });
-    }
+    let addr_kind = parse_connect_reply_header(hdr)?;
 
     // Consume BND.ADDR + BND.PORT cleanly without reading into application data.
-    match hdr[3] {
-        ATYP_IPV4 => {
+    match addr_kind {
+        Socks5ReplyAddrKind::Ipv4 => {
             let mut rest = [0u8; 6];
             stream.read_exact(&mut rest).await?;
         }
-        ATYP_IPV6 => {
+        Socks5ReplyAddrKind::Ipv6 => {
             let mut rest = [0u8; 18];
             stream.read_exact(&mut rest).await?;
         }
-        ATYP_DOMAIN => {
+        Socks5ReplyAddrKind::Domain => {
             let mut len_buf = [0u8; 1];
             stream.read_exact(&mut len_buf).await?;
             let mut rest = vec![0u8; usize::from(len_buf[0]) + 2];
             stream.read_exact(&mut rest).await?;
-        }
-        other => {
-            return Err(ProxyError::Socks5Protocol(format!(
-                "invalid ATYP in reply: {other:#04x}"
-            )));
         }
     }
 
@@ -153,9 +230,7 @@ async fn authenticate_userpass(
 
     let mut resp = [0u8; 2];
     stream.read_exact(&mut resp).await?;
-    if resp[0] != 0x01 || resp[1] != 0x00 {
-        return Err(ProxyError::Socks5AuthFailed);
-    }
+    parse_userpass_reply(&resp)?.ok_or(ProxyError::Socks5AuthFailed)?;
     Ok(())
 }
 
@@ -171,5 +246,113 @@ pub fn reply_code_message(code: u8) -> &'static str {
         0x07 => "command not supported",
         0x08 => "address type not supported",
         _ => "unknown SOCKS5 error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn parses_method_and_userpass_replies() {
+        assert_eq!(parse_method_reply(&[], false).unwrap(), None);
+        assert_eq!(parse_method_reply(&[0x05], true).unwrap(), None);
+        assert_eq!(
+            parse_method_reply(&[0x05, 0x00], false).unwrap(),
+            Some(Socks5AuthMethod::None)
+        );
+        assert_eq!(
+            parse_method_reply(&[0x05, 0x02], true).unwrap(),
+            Some(Socks5AuthMethod::UserPass)
+        );
+        assert!(matches!(
+            parse_method_reply(&[0x05, 0x02], false),
+            Err(ProxyError::Socks5AuthFailed)
+        ));
+        assert!(matches!(
+            parse_method_reply(&[0x05, 0xFF], true),
+            Err(ProxyError::Socks5AuthFailed)
+        ));
+        assert!(matches!(
+            parse_method_reply(&[0x04, 0x00], false),
+            Err(ProxyError::Socks5Protocol(_))
+        ));
+
+        assert_eq!(parse_userpass_reply(&[0x01]).unwrap(), None);
+        assert_eq!(parse_userpass_reply(&[0x01, 0x00]).unwrap(), Some(()));
+        assert!(matches!(
+            parse_userpass_reply(&[0x01, 0x01]),
+            Err(ProxyError::Socks5AuthFailed)
+        ));
+        assert!(matches!(
+            parse_userpass_reply(&[0x02, 0x00]),
+            Err(ProxyError::Socks5AuthFailed)
+        ));
+    }
+
+    #[test]
+    fn parses_connect_replies_and_truncation() {
+        let ipv4 = [0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x04, 0x38, b'X'];
+        assert_eq!(parse_connect_reply(&ipv4[..3]).unwrap(), None);
+        assert_eq!(parse_connect_reply(&ipv4[..9]).unwrap(), None);
+        assert_eq!(parse_connect_reply(&ipv4).unwrap(), Some(10));
+
+        let mut ipv6 = vec![0x05, 0x00, 0x00, 0x04];
+        ipv6.extend_from_slice(&[0u8; 16]);
+        ipv6.extend_from_slice(&443u16.to_be_bytes());
+        assert_eq!(parse_connect_reply(&ipv6[..21]).unwrap(), None);
+        assert_eq!(parse_connect_reply(&ipv6).unwrap(), Some(22));
+
+        let mut dom = vec![0x05, 0x00, 0x00, 0x03, 11];
+        dom.extend_from_slice(b"example.com");
+        dom.extend_from_slice(&80u16.to_be_bytes());
+        dom.extend_from_slice(b"extra");
+        assert_eq!(parse_connect_reply(&dom[..4]).unwrap(), None);
+        assert_eq!(parse_connect_reply(&dom[..17]).unwrap(), None);
+        assert_eq!(parse_connect_reply(&dom).unwrap(), Some(18));
+
+        assert!(matches!(
+            parse_connect_reply(&[0x05, 0x05, 0x00, 0x01]),
+            Err(ProxyError::Socks5Reply { code: 0x05, .. })
+        ));
+        assert!(matches!(
+            parse_connect_reply(&[0x05, 0x00, 0x00, 0x09]),
+            Err(ProxyError::Socks5Protocol(_))
+        ));
+    }
+
+    proptest! {
+        #[test]
+        fn socks5_reply_parsers_never_panic_on_arbitrary_bytes(
+            data in proptest::collection::vec(any::<u8>(), 0..512),
+            has_creds in any::<bool>(),
+        ) {
+            let _ = parse_method_reply(&data, has_creds);
+            let _ = parse_userpass_reply(&data);
+            if let Ok(Some(consumed)) = parse_connect_reply(&data) {
+                prop_assert!(consumed <= data.len());
+                prop_assert!(consumed >= 7);
+            }
+        }
+
+        #[test]
+        fn socks5_domain_reply_bounds_check(
+            domain in proptest::collection::vec(any::<u8>(), 0..=255),
+            port in any::<u16>(),
+            trailing in proptest::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let mut reply = Vec::with_capacity(7 + domain.len() + trailing.len());
+            reply.extend_from_slice(&[0x05, 0x00, 0x00, 0x03, domain.len() as u8]);
+            reply.extend_from_slice(&domain);
+            reply.extend_from_slice(&port.to_be_bytes());
+            let expected = reply.len();
+            reply.extend_from_slice(&trailing);
+
+            for cut in 0..expected {
+                prop_assert_eq!(parse_connect_reply(&reply[..cut]).unwrap(), None);
+            }
+            prop_assert_eq!(parse_connect_reply(&reply).unwrap(), Some(expected));
+        }
     }
 }

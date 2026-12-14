@@ -159,10 +159,10 @@ fn extract_handshake_bytes(data: &[u8], expected_body_len: usize) -> ExtractHs {
     let mut pos = 0usize;
 
     while assembled.len() < total_needed {
-        if pos + 5 > data.len() {
+        if data.len().saturating_sub(pos) < 5 {
             return ExtractHs::NeedMore;
         }
-        if data[pos] != 0x16 || data[pos + 1] != 0x03 {
+        if data[pos] != 0x16 || data[pos + 1] != 0x03 || data[pos + 2] > 0x04 {
             return ExtractHs::Invalid;
         }
         let rec_len = usize::from(u16::from_be_bytes([data[pos + 3], data[pos + 4]]));
@@ -170,7 +170,9 @@ fn extract_handshake_bytes(data: &[u8], expected_body_len: usize) -> ExtractHs {
             return ExtractHs::Invalid;
         }
         let rec_start = pos + 5;
-        let rec_end = rec_start.saturating_add(rec_len);
+        let Some(rec_end) = rec_start.checked_add(rec_len) else {
+            return ExtractHs::Invalid;
+        };
         if rec_end > data.len() {
             return ExtractHs::NeedMore;
         }
@@ -226,41 +228,47 @@ fn parse_client_hello_body(body: &[u8]) -> ParseStatus {
     pos += 2;
     let ext_end = pos.saturating_add(ext_total_len).min(body.len());
 
-    while pos + 4 <= ext_end {
+    while ext_end.saturating_sub(pos) >= 4 {
         let ext_type = u16::from_be_bytes([body[pos], body[pos + 1]]);
         let ext_len = usize::from(u16::from_be_bytes([body[pos + 2], body[pos + 3]]));
         pos += 4;
-        if pos + ext_len > ext_end {
+        let Some(ext_payload_end) = pos.checked_add(ext_len) else {
+            return ParseStatus::NotFound;
+        };
+        if ext_payload_end > ext_end {
             return ParseStatus::NotFound;
         }
         if ext_type == 0x0000 {
             // server_name extension
-            let ext = &body[pos..pos + ext_len];
+            let ext = &body[pos..ext_payload_end];
             if ext.len() < 2 {
                 return ParseStatus::NotFound;
             }
             let list_len = usize::from(u16::from_be_bytes([ext[0], ext[1]]));
             let mut ep = 2usize;
-            let list_end = (2 + list_len).min(ext.len());
-            while ep + 3 <= list_end {
+            let list_end = 2usize.saturating_add(list_len).min(ext.len());
+            while list_end.saturating_sub(ep) >= 3 {
                 let name_type = ext[ep];
                 let name_len = usize::from(u16::from_be_bytes([ext[ep + 1], ext[ep + 2]]));
                 ep += 3;
-                if ep + name_len > list_end {
+                let Some(name_end) = ep.checked_add(name_len) else {
+                    return ParseStatus::NotFound;
+                };
+                if name_end > list_end {
                     return ParseStatus::NotFound;
                 }
                 if name_type == 0x00 {
-                    if let Ok(name) = std::str::from_utf8(&ext[ep..ep + name_len]) {
+                    if let Ok(name) = std::str::from_utf8(&ext[ep..name_end]) {
                         if let Some(clean) = sanitize_domain(name) {
                             return ParseStatus::Found(clean);
                         }
                     }
                 }
-                ep += name_len;
+                ep = name_end;
             }
             return ParseStatus::NotFound;
         }
-        pos += ext_len;
+        pos = ext_payload_end;
     }
 
     ParseStatus::NotFound
@@ -300,17 +308,39 @@ pub fn parse_http_host(data: &[u8]) -> ParseStatus {
         };
     }
 
-    let header_end = data.windows(4).position(|w| w == b"\r\n\r\n");
-    let slice = match header_end {
-        Some(pos) => &data[..pos],
-        None => data,
+    let scan = &data[..data.len().min(MAX_SNIFF_BYTES.saturating_add(4))];
+    let header_end = scan.windows(4).position(|w| w == b"\r\n\r\n");
+    // Only inspect complete `\r\n`-terminated lines so a Host header split mid-domain across
+    // TCP segments waits for the line terminator instead of returning a truncated domain or NotFound.
+    let complete_slice = match header_end {
+        Some(pos) => &scan[..pos],
+        None => match scan.windows(2).rposition(|w| w == b"\r\n") {
+            Some(last_crlf) => &scan[..last_crlf],
+            None => &[],
+        },
     };
 
-    if let Ok(text) = std::str::from_utf8(slice) {
-        for line in text.split("\r\n").skip(1) {
-            if let Some((k, v)) = line.split_once(':') {
-                if k.trim().eq_ignore_ascii_case("host") {
-                    let host_val = v.trim();
+    let mut start = 0usize;
+    let mut first_line = true;
+    while start <= complete_slice.len() {
+        let rel_end = complete_slice[start..]
+            .windows(2)
+            .position(|w| w == b"\r\n");
+        let (line, next_start) = match rel_end {
+            Some(pos) => (&complete_slice[start..start + pos], start + pos + 2),
+            None => (&complete_slice[start..], complete_slice.len() + 1),
+        };
+        if first_line {
+            first_line = false;
+        } else if let Some(colon) = line.iter().position(|&b| b == b':') {
+            let key = &line[..colon];
+            let val = &line[colon + 1..];
+            if let Ok(key_str) = std::str::from_utf8(key) {
+                if key_str.trim().eq_ignore_ascii_case("host") {
+                    let Ok(val_str) = std::str::from_utf8(val) else {
+                        return ParseStatus::NotFound;
+                    };
+                    let host_val = val_str.trim();
                     // Strip optional :port (unless IPv6 bracketed literal, which sanitize_domain rejects anyway)
                     let host_only = if host_val.starts_with('[') {
                         host_val
@@ -327,9 +357,10 @@ pub fn parse_http_host(data: &[u8]) -> ParseStatus {
                 }
             }
         }
+        start = next_start;
     }
 
-    if header_end.is_some() {
+    if header_end.is_some() || data.len() >= MAX_SNIFF_BYTES {
         ParseStatus::NotFound
     } else {
         ParseStatus::NeedMoreData
@@ -454,6 +485,20 @@ mod tests {
             parse_http_host(b"SSH-2.0-OpenSSH_9.0\r\n"),
             ParseStatus::NotFound
         );
+
+        // Partial Host header split mid-domain across segments -> NeedMoreData (never premature Found/NotFound)
+        assert_eq!(
+            parse_http_host(b"GET / HTTP/1.1\r\nHost: ex"),
+            ParseStatus::NeedMoreData
+        );
+        assert_eq!(
+            parse_http_host(b"GET / HTTP/1.1\r\nHost: example.co"),
+            ParseStatus::NeedMoreData
+        );
+        assert_eq!(
+            parse_http_host(b"GET / HTTP/1.1\r\nUser-Agent: x\xFF\r\nHost: Example.COM\r\n\r\n"),
+            ParseStatus::Found("example.com".into())
+        );
     }
 
     #[tokio::test]
@@ -489,10 +534,71 @@ mod tests {
 
     proptest! {
         #[test]
-        fn parsers_never_panic_on_arbitrary_bytes(data in proptest::collection::vec(any::<u8>(), 0..1024)) {
-            let _ = parse_tls_sni(&data);
-            let _ = parse_http_host(&data);
-            let _ = inspect_buffer(&data);
+        fn parsers_never_panic_on_arbitrary_bytes(data in proptest::collection::vec(any::<u8>(), 0..20480)) {
+            for status in [parse_tls_sni(&data), parse_http_host(&data), inspect_buffer(&data)] {
+                if let ParseStatus::Found(domain) = status {
+                    prop_assert!(!domain.is_empty());
+                    prop_assert!(domain.len() <= 253);
+                    prop_assert!(domain.contains('.'));
+                    prop_assert_eq!(&domain, &domain.to_ascii_lowercase());
+                }
+            }
+        }
+
+        #[test]
+        fn tls_sni_roundtrips_with_padding_and_truncation(
+            label1 in "[a-zA-Z0-9]{1,12}",
+            label2 in "[a-zA-Z0-9]{1,12}",
+            tld in prop_oneof![Just("com"), Just("org"), Just("net"), Just("io")],
+            padding in 0usize..=4096,
+            split_record in any::<bool>(),
+        ) {
+            let domain = format!("{label1}.{label2}.{tld}");
+            let mut ch = build_test_client_hello(&domain, padding);
+
+            if split_record && ch.len() > 25 {
+                // Split the handshake payload across two TLS handshake records.
+                let hs = ch[5..].to_vec();
+                let split_at = 10.min(hs.len() - 1);
+                let mut two_records = Vec::with_capacity(hs.len() + 10);
+                two_records.push(0x16);
+                two_records.extend_from_slice(&[0x03, 0x01]);
+                two_records.extend_from_slice(&(split_at as u16).to_be_bytes());
+                two_records.extend_from_slice(&hs[..split_at]);
+                two_records.push(0x16);
+                two_records.extend_from_slice(&[0x03, 0x03]);
+                two_records.extend_from_slice(&((hs.len() - split_at) as u16).to_be_bytes());
+                two_records.extend_from_slice(&hs[split_at..]);
+                ch = two_records;
+            }
+
+            prop_assert_eq!(inspect_buffer(&ch), ParseStatus::Found(domain.to_ascii_lowercase()));
+            let mid = ch.len() / 2;
+            prop_assert_ne!(parse_tls_sni(&ch[..mid]), ParseStatus::Found(domain.to_ascii_lowercase()));
+        }
+
+        #[test]
+        fn http_host_roundtrips_all_methods_and_truncation(
+            method in prop_oneof![
+                Just("GET "), Just("POST "), Just("HEAD "), Just("PUT "),
+                Just("DELETE "), Just("OPTIONS "), Just("PATCH "), Just("CONNECT "),
+            ],
+            label in "[a-zA-Z0-9]{2,12}",
+            tld in prop_oneof![Just("com"), Just("org"), Just("dev")],
+            port in proptest::option::of(1u16..=65535),
+        ) {
+            let host = format!("{label}.{tld}");
+            let host_hdr = match port {
+                Some(p) => format!("{host}:{p}"),
+                None => host.clone(),
+            };
+            let req = format!("{method}/path HTTP/1.1\r\nUser-Agent: fuzz\r\nHost: {host_hdr}\r\n\r\n");
+            let bytes = req.as_bytes();
+            prop_assert_eq!(inspect_buffer(bytes), ParseStatus::Found(host.to_ascii_lowercase()));
+
+            // Truncate right before the `\r\n` terminating Host: -> must need more data.
+            let host_line_end = req.find(&host_hdr).unwrap() + host_hdr.len();
+            prop_assert_eq!(parse_http_host(&bytes[..host_line_end]), ParseStatus::NeedMoreData);
         }
     }
 }

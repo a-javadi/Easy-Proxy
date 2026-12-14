@@ -1,0 +1,44 @@
+[package]
+name = "easy-proxy-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pb-intercept = { path = "../crates/pb-intercept" }
+pb-proxy = { path = "../crates/pb-proxy" }
+pb-relay = { path = "../crates/pb-relay" }
+
+[[bin]]
+name = "fuzz_proxy_url"
+path = "fuzz_targets/fuzz_proxy_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sni_http"
+path = "fuzz_targets/fuzz_sni_http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_packet"
+path = "fuzz_targets/fuzz_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_proxy_replies"
+path = "fuzz_targets/fuzz_proxy_replies.rs"
+test = false
+doc = false
+bench = false
