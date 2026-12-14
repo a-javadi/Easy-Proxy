@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/useAppStore';
-import { isCommandError } from '../types';
+import { formatCommandError } from '../utils/format';
 
 export function Banners() {
   const { t } = useTranslation();
@@ -30,20 +30,13 @@ export function Banners() {
 
   if (elevated && banners.length === 0) return null;
 
-  const formatError = (err: unknown): string => {
-    if (isCommandError(err)) {
-      return t(`errors.${err.code}`, { defaultValue: err.message, message: err.message });
-    }
-    return err instanceof Error ? err.message : String(err);
-  };
-
   const handleAllowFirewall = async () => {
     setFirewallBusy(true);
     setFirewallError(null);
     try {
       await ensureFirewallRule();
     } catch (err) {
-      setFirewallError(formatError(err));
+      setFirewallError(formatCommandError(err, t));
     } finally {
       setFirewallBusy(false);
     }
@@ -54,7 +47,7 @@ export function Banners() {
     try {
       await openLogsFolder();
     } catch (err) {
-      setLogsError(formatError(err));
+      setLogsError(formatCommandError(err, t));
     }
   };
 

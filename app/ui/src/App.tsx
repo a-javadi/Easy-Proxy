@@ -72,15 +72,13 @@ export function App() {
 
   const handleToggleExpandApp = useCallback(
     (appId: string) => {
-      setExpandedListAppIds((prev) => {
-        const nextExpanded = !prev[appId];
-        if (nextExpanded) {
-          void refreshChildTree();
-        }
-        return { ...prev, [appId]: nextExpanded };
-      });
+      const willExpand = !expandedListAppIds[appId];
+      setExpandedListAppIds((prev) => ({ ...prev, [appId]: !prev[appId] }));
+      if (willExpand) {
+        void refreshChildTree();
+      }
     },
-    [refreshChildTree],
+    [expandedListAppIds, refreshChildTree],
   );
 
   const handleOpenAddProxy = () => {

@@ -10,13 +10,13 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/useAppStore';
-import {
-  isCommandError,
-  type Config,
-  type DomainMode,
-  type Ipv6Policy,
-  type Target,
+import type {
+  Config,
+  DomainMode,
+  Ipv6Policy,
+  Target,
 } from '../types';
+import { formatCommandError } from '../utils/format';
 import { Modal } from './Modal';
 import { TargetSelect } from './TargetSelect';
 
@@ -98,20 +98,13 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     }
   }, [open, config, syncDraftFromConfig]);
 
-  const formatError = (err: unknown): string => {
-    if (isCommandError(err)) {
-      return t(`errors.${err.code}`, { defaultValue: err.message, message: err.message });
-    }
-    return err instanceof Error ? err.message : String(err);
-  };
-
   const handleToggleAutostart = async (next: boolean) => {
     setAutostartBusy(true);
     setAutostartError(null);
     try {
       await setAutostartEnabled(next);
     } catch (err) {
-      setAutostartError(formatError(err));
+      setAutostartError(formatCommandError(err, t));
     } finally {
       setAutostartBusy(false);
     }
@@ -126,7 +119,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
         setBackupNotice({ kind: 'success', text: t('settings.exportSuccess') });
       }
     } catch (err) {
-      setBackupNotice({ kind: 'error', text: formatError(err) });
+      setBackupNotice({ kind: 'error', text: formatCommandError(err, t) });
     } finally {
       setBackupBusy(null);
     }
@@ -142,7 +135,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
         setBackupNotice({ kind: 'success', text: t('settings.importSuccess') });
       }
     } catch (err) {
-      setBackupNotice({ kind: 'error', text: formatError(err) });
+      setBackupNotice({ kind: 'error', text: formatCommandError(err, t) });
     } finally {
       setBackupBusy(null);
     }
@@ -154,7 +147,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     try {
       await openLogsFolder();
     } catch (err) {
-      setBackupNotice({ kind: 'error', text: formatError(err) });
+      setBackupNotice({ kind: 'error', text: formatCommandError(err, t) });
     } finally {
       setBackupBusy(null);
     }
@@ -186,7 +179,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
       });
       onClose();
     } catch (err) {
-      setErrorMsg(formatError(err));
+      setErrorMsg(formatCommandError(err, t));
     } finally {
       setSaving(false);
     }
