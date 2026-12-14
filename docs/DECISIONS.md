@@ -88,5 +88,34 @@ This file records technical decisions made during AppRoute development, along wi
 - **Decision:** Rename the user-facing and OS-facing product name from working title `AppRoute` to `Easy-Proxy` (`mainBinaryName: "Easy-Proxy"`, `identifier: "dev.easyproxy.desktop"`, `%APPDATA%\Easy-Proxy\`, tray/autostart task `"Easy-Proxy"`, firewall rule `"Easy-Proxy Local Relay"`, Credential Manager service `"Easy-Proxy"` with read/cleanup fallback for legacy `"AppRoute"` entries and one-time config migration).
 - **Rationale:** Matches Section 20 #1 product naming decision requested by the user while keeping internal workspace crate names (`pb-*`) stable.
 
+## D010 — Global Default Mode (`settings.default_target`)
+
+- **Date:** 2026-12-14
+- **Milestone:** M5
+- **Decision:** Generalize `Settings.default_target` (`Direct` by default, or `Proxy(Uuid)` / `Block`) in `RuleEngine::decide` so unmatched processes and unknown PIDs follow `settings.default_target`, while explicit per-app rules (including explicit `Target::Direct`), per-parent child rules, mandatory loop-guard checks, and LAN/CIDR bypasses take precedence.
+- **Rationale:** Allows users to run Easy-Proxy in either opt-in mode (`Direct` default) or global proxy / strict allow-list mode (`Proxy(id)` / `Block` default) with one click, without introducing a TUN adapter or breaking local proxy loop protection. When `default_target` points to a missing proxy under `fail_closed`, `warned_missing_default` emits at most one warning per `apply_config` to avoid event storms.
+
+## D011 — Per-Parent Child Rules (`AppEntry.child_rules`) & Bounded Recent Tree
+
+- **Date:** 2026-12-14
+- **Milestone:** M5
+- **Decision:** Add `AppEntry.child_rules: Vec<ChildRule>` supporting full normalized paths and basename patterns (`"python.exe"`, `"ssh.exe"`), evaluated under a parent app with `include_children = true` while preserving strict precedence for top-level `AppEntry` rules; maintain a bounded recent-exited child cache (`MAX_RECENT_CHILDREN_PER_APP = 64`) in `ProcessTracker` for `child_tree_snapshot`.
+- **Rationale:** Tools like IDEs spawn shared runtimes (`python.exe`, `node.exe`, `ssh.exe`) whose routing needs differ depending on which parent launched them. Storing overrides per parent app keeps unrelated standalone invocations untouched, propagates overrides to grandchildren, and lets short-lived CLI children remain visible and configurable in the UI tree after exit without unbounded memory growth.
+
+## D012 — M5 Privilege Split (`EasyProxyService` & In-Memory `ServiceCredentials`)
+
+- **Date:** 2026-12-14
+- **Milestone:** M5
+- **Decision:** Split Easy-Proxy into a non-elevated `asInvoker` Tauri desktop UI (`Easy-Proxy.exe`) and an elevated daemon (`easy-proxy-service.exe`, supporting Windows SCM `--service`, elevated `--helper`, and `--standalone`), communicating over a DACL-hardened line-delimited JSON-RPC v1 Named Pipe (`\\.\pipe\EasyProxyService` or `\\.\pipe\EasyProxyHelper-<pid>`, `reject_remote_clients`, `first_pipe_instance`, `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;<USER_SID>)` with `IU` fallback). Keep `%APPDATA%\Easy-Proxy\config\config.json` and Windows Credential Manager (`keyring`) strictly in the user session while the service holds passwords only in memory inside `ServiceCredentials` (`DashMap<String, Zeroizing<String>>` scrubbed via `zeroize` on overwrite/removal/drop).
+- **Rationale:** Windows Credential Manager entries are scoped to the user profile (inaccessible from `LocalSystem` services), and running the WebView2 UI elevated widens attack surface and forces UAC prompts on launch/autostart. Syncing credentials transiently over a user-SID-restricted Named Pipe keeps secrets out of service disk storage while enabling zero-UAC launches and standard-user desktop autostart.
+
+## D013 — In-Repo `pb-cli fuzz` Alongside Standalone `fuzz/` (`libfuzzer-sys`)
+
+- **Date:** 2026-12-14
+- **Milestone:** M5
+- **Decision:** Pair a standalone `fuzz/` `cargo-fuzz` (`libfuzzer-sys = "0.4"`) workspace targeting Linux/macOS/WSL2 nightly with a native deterministic mutation fuzzer subcommand (`pb-cli fuzz --seconds <u64> --seed <u64>`) and expanded `proptest` suites covering all five untrusted-input parser families (`parse_proxy_url`, TLS SNI, HTTP `Host`, SOCKS5/HTTP CONNECT replies, and IPv4/IPv6 TCP/UDP packet parsing & RST synthesis).
+- **Rationale:** `libFuzzer` is unavailable on MSVC Windows toolchains, which are Easy-Proxy's primary build and CI target. Keeping `fuzz/` decoupled preserves clean workspace builds while `pb-cli fuzz` enables fast, reproducible, time-bounded fuzzing directly on Windows and CI.
+
+
 
 
