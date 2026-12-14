@@ -18,6 +18,7 @@ use crate::tracker::ProcessTracker;
 struct CompiledRules {
     proxy_ids: HashSet<Uuid>,
     app_targets: HashMap<Uuid, Target>,
+    child_targets: HashMap<(Uuid, Uuid), Target>,
     default_target: Target,
     proxy_lan: bool,
     bypass_cidrs: Vec<IpNet>,
@@ -29,6 +30,12 @@ impl CompiledRules {
         cfg.validate()?;
         let proxy_ids = cfg.proxies.iter().map(|p| p.id).collect();
         let app_targets = cfg.apps.iter().map(|a| (a.id, a.target)).collect();
+        let mut child_targets = HashMap::new();
+        for app in &cfg.apps {
+            for rule in &app.child_rules {
+                child_targets.insert((app.id, rule.id), rule.target);
+            }
+        }
         let mut bypass_cidrs = Vec::with_capacity(cfg.settings.bypass_cidrs.len());
         for s in &cfg.settings.bypass_cidrs {
             bypass_cidrs.push(s.parse::<IpNet>().map_err(|e| ConfigError::InvalidCidr {
@@ -39,6 +46,7 @@ impl CompiledRules {
         Ok(Self {
             proxy_ids,
             app_targets,
+            child_targets,
             default_target: cfg.settings.default_target,
             proxy_lan: cfg.settings.proxy_lan,
             bypass_cidrs,
@@ -120,7 +128,12 @@ impl Decider for RuleEngine {
             if let Some(proc_info) = self.tracker.lookup(conn.pid) {
                 let explicitly_non_direct = proc_info
                     .matched_app
-                    .and_then(|id| rules.app_targets.get(&id))
+                    .and_then(|id| {
+                        proc_info
+                            .matched_child_rule
+                            .and_then(|rid| rules.child_targets.get(&(id, rid)))
+                            .or_else(|| rules.app_targets.get(&id))
+                    })
                     .is_some_and(|t| !matches!(t, Target::Direct));
                 if explicitly_non_direct && self.warned_loop_pids.insert(conn.pid) {
                     self.events.emit(Event::Warning(format!(
@@ -147,17 +160,19 @@ impl Decider for RuleEngine {
         }
 
         // 3 & 4. Lookup owning process in ProcessTracker (exact path or inherited ancestor).
-        // Explicit per-app rules take precedence (including explicit Direct); unmatched processes follow `default_target`.
-        let matched = self
-            .tracker
-            .lookup(conn.pid)
-            .and_then(|proc_info| proc_info.matched_app.map(|id| (id, proc_info.exe_path)));
+        // Explicit per-app and per-child rules take precedence (including explicit Direct);
+        // unmatched processes follow `default_target`.
+        let matched = self.tracker.lookup(conn.pid).and_then(|proc_info| {
+            proc_info
+                .matched_app
+                .map(|id| (id, proc_info.matched_child_rule, proc_info.exe_path))
+        });
 
         let (target, app_id, subject_exe) = match matched {
-            Some((id, exe)) => {
-                let t = rules
-                    .app_targets
-                    .get(&id)
+            Some((id, child_rule_id, exe)) => {
+                let t = child_rule_id
+                    .and_then(|rid| rules.child_targets.get(&(id, rid)))
+                    .or_else(|| rules.app_targets.get(&id))
                     .copied()
                     .unwrap_or(rules.default_target);
                 (t, Some(id), Some(exe))
@@ -228,7 +243,7 @@ fn is_private_lan_ip(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AppEntry, Proxy, ProxyKind};
+    use crate::config::{AppEntry, ChildRule, Proxy, ProxyKind};
     use std::net::SocketAddr;
 
     fn mk_conn(pid: u32, dst: &str) -> NewConn {
@@ -272,6 +287,7 @@ mod tests {
             include_children: true,
             target: Target::Proxy(p1),
             canvas: None,
+            child_rules: Vec::new(),
         });
         cfg.apps.push(AppEntry {
             id: app_b,
@@ -280,6 +296,7 @@ mod tests {
             include_children: false,
             target: Target::Block,
             canvas: None,
+            child_rules: Vec::new(),
         });
         cfg.settings.bypass_cidrs = vec!["198.51.100.0/24".into()];
 
@@ -399,6 +416,7 @@ mod tests {
             include_children: true,
             target: Target::Direct,
             canvas: None,
+            child_rules: Vec::new(),
         });
         cfg.apps.push(AppEntry {
             id: app_proxy2,
@@ -407,6 +425,7 @@ mod tests {
             include_children: false,
             target: Target::Proxy(p_override),
             canvas: None,
+            child_rules: Vec::new(),
         });
         cfg.apps.push(AppEntry {
             id: app_block,
@@ -415,6 +434,7 @@ mod tests {
             include_children: false,
             target: Target::Block,
             canvas: None,
+            child_rules: Vec::new(),
         });
 
         let tracker = Arc::new(ProcessTracker::new());
@@ -510,5 +530,153 @@ mod tests {
             matches!(warn_ev, Event::Warning(msg) if msg.contains("Default rule references missing proxy"))
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn per_parent_child_override_grandchild_inheritance_and_hot_reload() {
+        let p_global = Uuid::new_v4();
+        let p_alt = Uuid::new_v4();
+        let codex_id = Uuid::new_v4();
+        let py_rule_id = Uuid::new_v4();
+        let ssh_rule_id = Uuid::new_v4();
+
+        let mut cfg = Config::default();
+        cfg.proxies.push(Proxy {
+            id: p_global,
+            name: "global-proxy".into(),
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 10808,
+            username: None,
+            credential_key: None,
+        });
+        cfg.proxies.push(Proxy {
+            id: p_alt,
+            name: "alt-proxy".into(),
+            kind: ProxyKind::Http,
+            host: "10.0.0.2".into(),
+            port: 8080,
+            username: None,
+            credential_key: None,
+        });
+        cfg.settings.default_target = Target::Proxy(p_global);
+        cfg.settings.bypass_cidrs = vec!["198.51.100.0/24".into()];
+
+        cfg.apps.push(AppEntry {
+            id: codex_id,
+            exe_path: r"C:\Apps\codex.exe".into(),
+            display_name: "Codex".into(),
+            include_children: true,
+            target: Target::Proxy(p_global),
+            canvas: None,
+            child_rules: vec![
+                ChildRule {
+                    id: py_rule_id,
+                    exe_path: r"C:\Python312\python.exe".into(),
+                    display_name: "Python".into(),
+                    target: Target::Direct,
+                },
+                ChildRule {
+                    id: ssh_rule_id,
+                    exe_path: "ssh.exe".into(),
+                    display_name: "SSH".into(),
+                    target: Target::Proxy(p_alt),
+                },
+            ],
+        });
+
+        let tracker = Arc::new(ProcessTracker::new());
+        let events = EventSink::new(32);
+        let engine = RuleEngine::new(999, &cfg, Arc::clone(&tracker), events).unwrap();
+
+        // codex.exe -> python.exe (Direct) -> pip.exe (inherits Direct)
+        tracker.on_process_start(100, 10, None, r"C:\Apps\codex.exe");
+        tracker.on_process_start(101, 20, Some(100), r"C:\Python312\python.exe");
+        tracker.on_process_start(102, 30, Some(101), r"C:\Python312\Scripts\pip.exe");
+        tracker.on_process_start(103, 40, Some(100), r"C:\Windows\System32\OpenSSH\ssh.exe");
+        // Standalone python.exe outside codex.exe follows global default_target -> Proxy(p_global)
+        tracker.on_process_start(200, 50, None, r"C:\Python312\python.exe");
+
+        assert_eq!(
+            engine.decide(&mk_conn(100, "1.1.1.1:443")),
+            Decision::Proxy {
+                proxy_id: p_global,
+                app_id: Some(codex_id),
+            }
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(101, "1.1.1.1:443")),
+            Decision::Direct
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(102, "1.1.1.1:443")),
+            Decision::Direct
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(103, "1.1.1.1:443")),
+            Decision::Proxy {
+                proxy_id: p_alt,
+                app_id: Some(codex_id),
+            }
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(200, "1.1.1.1:443")),
+            Decision::Proxy {
+                proxy_id: p_global,
+                app_id: None,
+            }
+        );
+
+        // Mandatory bypasses remain Direct even for Proxy-overridden child ssh.exe
+        assert_eq!(
+            engine.decide(&mk_conn(103, "192.168.1.10:22")),
+            Decision::Direct
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(103, "198.51.100.7:22")),
+            Decision::Direct
+        );
+        engine.set_local_proxy_pids([103].into_iter().collect());
+        assert_eq!(
+            engine.decide(&mk_conn(103, "1.1.1.1:443")),
+            Decision::Direct
+        );
+        engine.set_local_proxy_pids(HashSet::new());
+
+        // Hot-reload: switch python.exe ChildRule to Block -> python & pip both become Block immediately
+        cfg.apps[0].child_rules[0].target = Target::Block;
+        engine.apply_config(&cfg).unwrap();
+        assert_eq!(engine.decide(&mk_conn(101, "1.1.1.1:443")), Decision::Block);
+        assert_eq!(engine.decide(&mk_conn(102, "1.1.1.1:443")), Decision::Block);
+
+        // Hot-reload: add a new ChildRule for pip.exe -> Direct, overriding inherited python Block
+        let pip_rule_id = Uuid::new_v4();
+        cfg.apps[0].child_rules.push(ChildRule {
+            id: pip_rule_id,
+            exe_path: r"C:\Python312\Scripts\pip.exe".into(),
+            display_name: "Pip".into(),
+            target: Target::Direct,
+        });
+        engine.apply_config(&cfg).unwrap();
+        assert_eq!(engine.decide(&mk_conn(101, "1.1.1.1:443")), Decision::Block);
+        assert_eq!(
+            engine.decide(&mk_conn(102, "1.1.1.1:443")),
+            Decision::Direct
+        );
+
+        // Hot-reload: remove python.exe ChildRule -> python falls back to codex Proxy(p_global) while pip stays Direct
+        cfg.apps[0].child_rules.retain(|r| r.id != py_rule_id);
+        engine.apply_config(&cfg).unwrap();
+        assert_eq!(
+            engine.decide(&mk_conn(101, "1.1.1.1:443")),
+            Decision::Proxy {
+                proxy_id: p_global,
+                app_id: Some(codex_id),
+            }
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(102, "1.1.1.1:443")),
+            Decision::Direct
+        );
     }
 }

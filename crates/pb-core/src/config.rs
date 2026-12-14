@@ -92,6 +92,15 @@ impl Proxy {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChildRule {
+    pub id: Uuid,
+    pub exe_path: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub target: Target,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppEntry {
     pub id: Uuid,
@@ -103,6 +112,8 @@ pub struct AppEntry {
     pub target: Target,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas: Option<(f32, f32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_rules: Vec<ChildRule>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -312,12 +323,18 @@ impl Config {
     }
 }
 
+/// Cleans an executable path while preserving original casing:
+/// trims outer whitespace, removes `\\?\` prefix, and converts `/` to `\`.
+pub fn clean_exe_path(path: &str) -> String {
+    let trimmed = path.trim();
+    let without_prefix = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    without_prefix.replace('/', "\\")
+}
+
 /// Normalizes an executable path for case-insensitive matching:
 /// removes `\\?\` prefix, converts `/` to `\`, and lowercases ASCII characters.
 pub fn normalize_exe_path(path: &str) -> String {
-    let trimmed = path.trim();
-    let without_prefix = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
-    without_prefix.replace('/', "\\").to_ascii_lowercase()
+    clean_exe_path(path).to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -347,6 +364,12 @@ mod tests {
             include_children: true,
             target: Target::Proxy(proxy_id),
             canvas: Some((100.0, 200.0)),
+            child_rules: vec![ChildRule {
+                id: Uuid::new_v4(),
+                exe_path: r"C:\Python312\python.exe".into(),
+                display_name: "Python".into(),
+                target: Target::Direct,
+            }],
         });
 
         cfg.save_atomic(&path).unwrap();

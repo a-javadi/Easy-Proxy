@@ -207,6 +207,7 @@ mod tests {
             include_children: true,
             target: Target::Proxy(p_good),
             canvas: None,
+            child_rules: Vec::new(),
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -215,6 +216,7 @@ mod tests {
             include_children: false,
             target: Target::Proxy(p_dead),
             canvas: None,
+            child_rules: Vec::new(),
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -223,6 +225,7 @@ mod tests {
             include_children: false,
             target: Target::Block,
             canvas: None,
+            child_rules: Vec::new(),
         });
 
         let mock = Arc::new(MockInterceptor::new());
@@ -342,6 +345,7 @@ mod tests {
             include_children: true,
             target: Target::Direct,
             canvas: None,
+            child_rules: Vec::new(),
         });
 
         let mock = Arc::new(MockInterceptor::new());
