@@ -4,7 +4,7 @@
 //! business logic to `pb-core`, `pb-proxy`, `pb-procinfo`, and `pb-relay::Engine`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +16,7 @@ use pb_procinfo::{
     extract_exe_icon_data_url, is_elevated, list_grouped_processes, resolve_exe_display_name,
     ProcessEntry,
 };
-use pb_proxy::{
-    parse_proxy_url, test_proxy as run_proxy_health_check, ProxyCredentials, ProxyEndpoint,
-};
+use pb_proxy::parse_proxy_url;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
@@ -41,6 +39,12 @@ impl CommandError {
             code: code.into(),
             message: message.into(),
         }
+    }
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
     }
 }
 
@@ -87,6 +91,8 @@ pub struct BootstrapInfo {
     pub config: Config,
     pub status: EngineStatus,
     pub elevated: bool,
+    pub service_connected: bool,
+    pub service_mode: Option<String>,
     pub config_path: String,
     pub recovery_notice: Option<String>,
     pub logs_dir: String,
@@ -236,15 +242,16 @@ fn validate_target_proxy(c: &Config, target: Target) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn get_bootstrap(state: State<'_, Arc<AppState>>) -> Result<BootstrapInfo, CommandError> {
+async fn build_bootstrap_info(state: &AppState) -> Result<BootstrapInfo, CommandError> {
     let autostart_enabled = tokio::task::spawn_blocking(crate::autostart::is_enabled)
         .await
         .unwrap_or(false);
     Ok(BootstrapInfo {
-        config: (*state.engine.current_config()).clone(),
-        status: state.engine.status(),
+        config: (*state.current_config()).clone(),
+        status: state.status(),
         elevated: is_elevated(),
+        service_connected: state.is_service_connected(),
+        service_mode: state.service_mode_string(),
         config_path: state.config_path.display().to_string(),
         recovery_notice: state.recovery_notice.clone(),
         logs_dir: crate::logging::resolve_logs_dir().display().to_string(),
@@ -254,16 +261,24 @@ pub async fn get_bootstrap(state: State<'_, Arc<AppState>>) -> Result<BootstrapI
 }
 
 #[tauri::command]
-pub fn get_config(state: State<'_, Arc<AppState>>) -> Config {
-    (*state.engine.current_config()).clone()
+pub async fn get_bootstrap(state: State<'_, Arc<AppState>>) -> Result<BootstrapInfo, CommandError> {
+    build_bootstrap_info(&state).await
 }
 
 #[tauri::command]
-pub fn save_config(
+pub fn get_config(state: State<'_, Arc<AppState>>) -> Config {
+    (*state.current_config()).clone()
+}
+
+#[tauri::command]
+pub async fn save_config(
     state: State<'_, Arc<AppState>>,
     config: Config,
 ) -> Result<Config, CommandError> {
-    state.replace_config(config).map_err(CommandError::from)
+    state
+        .replace_config(config)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -324,7 +339,7 @@ pub fn import_proxy_url(url: String) -> Result<ParsedProxyInfo, CommandError> {
 }
 
 #[tauri::command]
-pub fn add_proxy(
+pub async fn add_proxy(
     state: State<'_, Arc<AppState>>,
     input: ProxyInput,
 ) -> Result<Config, CommandError> {
@@ -357,16 +372,18 @@ pub fn add_proxy(
         credential_key,
     };
 
-    let cfg = state.update_config(|c| {
-        c.proxies.push(proxy);
-        Ok(())
-    })?;
+    let cfg = state
+        .update_config(|c| {
+            c.proxies.push(proxy);
+            Ok(())
+        })
+        .await?;
     info!(proxy_id = %id, "added proxy");
     Ok(cfg)
 }
 
 #[tauri::command]
-pub fn update_proxy(
+pub async fn update_proxy(
     state: State<'_, Arc<AppState>>,
     id: Uuid,
     input: ProxyInput,
@@ -377,32 +394,34 @@ pub fn update_proxy(
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty());
 
-    let cred_store = &state.credentials;
-    let cfg = state.update_config(|c| {
-        let Some(existing) = c.proxies.iter_mut().find(|p| p.id == id) else {
-            anyhow::bail!("proxy {id} not found");
-        };
-        existing.name = input.name.trim().to_string();
-        existing.kind = input.kind;
-        existing.host = input.host.trim().to_string();
-        existing.port = input.port;
-        existing.username = username;
+    let cred_store = Arc::clone(&state.credentials);
+    let cfg = state
+        .update_config(|c| {
+            let Some(existing) = c.proxies.iter_mut().find(|p| p.id == id) else {
+                anyhow::bail!("proxy {id} not found");
+            };
+            existing.name = input.name.trim().to_string();
+            existing.kind = input.kind;
+            existing.host = input.host.trim().to_string();
+            existing.port = input.port;
+            existing.username = username;
 
-        if let Some(pw) = input.password.as_deref() {
-            let key = existing
-                .credential_key
-                .clone()
-                .unwrap_or_else(|| credential_key_for_proxy(id));
-            if pw.is_empty() {
-                cred_store.delete_password(&key);
-                existing.credential_key = None;
-            } else {
-                cred_store.set_password(&key, pw)?;
-                existing.credential_key = Some(key);
+            if let Some(pw) = input.password.as_deref() {
+                let key = existing
+                    .credential_key
+                    .clone()
+                    .unwrap_or_else(|| credential_key_for_proxy(id));
+                if pw.is_empty() {
+                    cred_store.delete_password(&key);
+                    existing.credential_key = None;
+                } else {
+                    cred_store.set_password(&key, pw)?;
+                    existing.credential_key = Some(key);
+                }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })
+        .await?;
     info!(proxy_id = %id, "updated proxy");
     Ok(cfg)
 }
@@ -434,16 +453,18 @@ fn apply_delete_proxy(c: &mut Config, id: Uuid, mode: DeleteProxyMode) -> Option
 }
 
 #[tauri::command]
-pub fn delete_proxy(
+pub async fn delete_proxy(
     state: State<'_, Arc<AppState>>,
     id: Uuid,
     mode: DeleteProxyMode,
 ) -> Result<Config, CommandError> {
     let mut removed_cred_key = None;
-    let cfg = state.update_config(|c| {
-        removed_cred_key = apply_delete_proxy(c, id, mode);
-        Ok(())
-    })?;
+    let cfg = state
+        .update_config(|c| {
+            removed_cred_key = apply_delete_proxy(c, id, mode);
+            Ok(())
+        })
+        .await?;
 
     if let Some(key) = removed_cred_key {
         state.credentials.delete_password(&key);
@@ -479,14 +500,14 @@ pub async fn test_proxy_draft(
     existing_proxy_id: Option<Uuid>,
 ) -> Result<ProxyHealth, CommandError> {
     validate_proxy_input(&input)?;
-    let cfg = state.engine.current_config();
+    let cfg = state.current_config();
     let username = input
         .username
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty());
 
-    let credentials = username.map(|u| {
-        let password = match input.password.as_deref() {
+    let password = if username.is_some() {
+        Some(match input.password.as_deref() {
             Some(pw) => pw.to_string(),
             None => existing_proxy_id
                 .and_then(|id| cfg.proxies.iter().find(|p| p.id == id))
@@ -496,24 +517,28 @@ pub async fn test_proxy_draft(
                     state.credentials.get_password(k)
                 })
                 .unwrap_or_default(),
-        };
-        ProxyCredentials {
-            username: u,
-            password,
-        }
-    });
+        })
+    } else {
+        None
+    };
 
-    let ep = ProxyEndpoint {
+    let draft_proxy = Proxy {
+        id: existing_proxy_id.unwrap_or_else(Uuid::new_v4),
+        name: input.name.trim().to_string(),
         kind: input.kind,
         host: input.host.trim().to_string(),
         port: input.port,
-        credentials,
+        username,
+        credential_key: None,
     };
-    Ok(run_proxy_health_check(&ep, &cfg.settings.test_url, Duration::from_secs(10)).await)
+
+    state
+        .test_proxy_draft(draft_proxy, password, cfg.settings.test_url.clone())
+        .await
 }
 
 #[tauri::command]
-pub fn add_app(
+pub async fn add_app(
     state: State<'_, Arc<AppState>>,
     exe_path: String,
     display_name: Option<String>,
@@ -525,15 +550,16 @@ pub fn add_app(
             display_name,
         }],
     )
+    .await
 }
 
 #[tauri::command]
-pub fn add_apps(
+pub async fn add_apps(
     state: State<'_, Arc<AppState>>,
     entries: Vec<AddAppInput>,
 ) -> Result<Config, CommandError> {
     if entries.is_empty() {
-        return Ok((*state.engine.current_config()).clone());
+        return Ok((*state.current_config()).clone());
     }
     let mut validated = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -546,54 +572,63 @@ pub fn add_apps(
         validated.push((clean_path, display));
     }
 
-    let cfg = state.update_config(|c| {
-        for (clean_path, display) in validated {
-            let norm = normalize_exe_path(&clean_path);
-            let exists = c
-                .apps
-                .iter()
-                .any(|a| normalize_exe_path(&a.exe_path) == norm);
-            if !exists {
-                let idx = c.apps.len() as f32;
-                c.apps.push(AppEntry {
-                    id: Uuid::new_v4(),
-                    exe_path: clean_path,
-                    display_name: display,
-                    include_children: true,
-                    target: Target::Direct,
-                    canvas: Some((40.0, 176.0 + idx * 116.0)),
-                    child_rules: Vec::new(),
-                });
+    let cfg = state
+        .update_config(|c| {
+            for (clean_path, display) in validated {
+                let norm = normalize_exe_path(&clean_path);
+                let exists = c
+                    .apps
+                    .iter()
+                    .any(|a| normalize_exe_path(&a.exe_path) == norm);
+                if !exists {
+                    let idx = c.apps.len() as f32;
+                    c.apps.push(AppEntry {
+                        id: Uuid::new_v4(),
+                        exe_path: clean_path,
+                        display_name: display,
+                        include_children: true,
+                        target: Target::Direct,
+                        canvas: Some((40.0, 176.0 + idx * 116.0)),
+                        child_rules: Vec::new(),
+                    });
+                }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })
+        .await?;
     Ok(cfg)
 }
 
 #[tauri::command]
-pub fn remove_app(state: State<'_, Arc<AppState>>, app_id: Uuid) -> Result<Config, CommandError> {
-    let cfg = state.update_config(|c| {
-        c.apps.retain(|a| a.id != app_id);
-        Ok(())
-    })?;
+pub async fn remove_app(
+    state: State<'_, Arc<AppState>>,
+    app_id: Uuid,
+) -> Result<Config, CommandError> {
+    let cfg = state
+        .update_config(|c| {
+            c.apps.retain(|a| a.id != app_id);
+            Ok(())
+        })
+        .await?;
     Ok(cfg)
 }
 
 #[tauri::command]
-pub fn set_app_target(
+pub async fn set_app_target(
     state: State<'_, Arc<AppState>>,
     app_id: Uuid,
     target: Target,
 ) -> Result<Config, CommandError> {
-    let cfg = state.update_config(|c| {
-        validate_target_proxy(c, target)?;
-        let Some(app) = c.apps.iter_mut().find(|a| a.id == app_id) else {
-            anyhow::bail!("app {app_id} not found");
-        };
-        app.target = target;
-        Ok(())
-    })?;
+    let cfg = state
+        .update_config(|c| {
+            validate_target_proxy(c, target)?;
+            let Some(app) = c.apps.iter_mut().find(|a| a.id == app_id) else {
+                anyhow::bail!("app {app_id} not found");
+            };
+            app.target = target;
+            Ok(())
+        })
+        .await?;
     Ok(cfg)
 }
 
@@ -604,37 +639,40 @@ fn apply_set_default_target(c: &mut Config, target: Target) -> anyhow::Result<()
 }
 
 #[tauri::command]
-pub fn set_default_target(
+pub async fn set_default_target(
     state: State<'_, Arc<AppState>>,
     target: Target,
 ) -> Result<Config, CommandError> {
-    let cfg = state.update_config(|c| apply_set_default_target(c, target))?;
+    let cfg = state
+        .update_config(|c| apply_set_default_target(c, target))
+        .await?;
     info!(?target, "updated default target");
     Ok(cfg)
 }
 
 #[tauri::command]
-pub fn set_app_children(
+pub async fn set_app_children(
     state: State<'_, Arc<AppState>>,
     app_id: Uuid,
     include_children: bool,
 ) -> Result<Config, CommandError> {
-    let cfg = state.update_config(|c| {
-        let Some(app) = c.apps.iter_mut().find(|a| a.id == app_id) else {
-            anyhow::bail!("app {app_id} not found");
-        };
-        app.include_children = include_children;
-        Ok(())
-    })?;
+    let cfg = state
+        .update_config(|c| {
+            let Some(app) = c.apps.iter_mut().find(|a| a.id == app_id) else {
+                anyhow::bail!("app {app_id} not found");
+            };
+            app.include_children = include_children;
+            Ok(())
+        })
+        .await?;
     Ok(cfg)
 }
 
 #[tauri::command]
-pub fn get_app_children_tree(
+pub async fn get_app_children_tree(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<AppChildGroup>, CommandError> {
-    let cfg = state.engine.current_config();
-    Ok(state.engine.process_tracker().child_tree_snapshot(&cfg))
+    Ok(state.get_children_tree().await)
 }
 
 fn apply_set_child_rule(
@@ -681,7 +719,7 @@ fn apply_set_child_rule(
 }
 
 #[tauri::command]
-pub fn set_child_rule(
+pub async fn set_child_rule(
     state: State<'_, Arc<AppState>>,
     parent_app_id: Uuid,
     exe_path: String,
@@ -689,9 +727,9 @@ pub fn set_child_rule(
     target: Target,
 ) -> Result<Config, CommandError> {
     let clean_path = validate_exe_path(&exe_path)?;
-    let cfg = state.update_config(|c| {
-        apply_set_child_rule(c, parent_app_id, clean_path, display_name, target)
-    })?;
+    let cfg = state
+        .update_config(|c| apply_set_child_rule(c, parent_app_id, clean_path, display_name, target))
+        .await?;
     info!(%parent_app_id, ?target, "updated child rule");
     Ok(cfg)
 }
@@ -713,53 +751,57 @@ fn apply_remove_child_rule(
 }
 
 #[tauri::command]
-pub fn remove_child_rule(
+pub async fn remove_child_rule(
     state: State<'_, Arc<AppState>>,
     parent_app_id: Uuid,
     rule_id: Uuid,
 ) -> Result<Config, CommandError> {
-    let cfg = state.update_config(|c| apply_remove_child_rule(c, parent_app_id, rule_id))?;
+    let cfg = state
+        .update_config(|c| apply_remove_child_rule(c, parent_app_id, rule_id))
+        .await?;
     info!(%parent_app_id, %rule_id, "removed child rule");
     Ok(cfg)
 }
 
 #[tauri::command]
-pub fn set_app_positions(
+pub async fn set_app_positions(
     state: State<'_, Arc<AppState>>,
     positions: Vec<AppPositionUpdate>,
 ) -> Result<Config, CommandError> {
-    let cfg = state.update_config(|c| {
-        for pos in positions {
-            if pos.x.is_finite() && pos.y.is_finite() {
-                if let Some(app) = c.apps.iter_mut().find(|a| a.id == pos.app_id) {
-                    app.canvas = Some((pos.x, pos.y));
+    let cfg = state
+        .update_config(|c| {
+            for pos in positions {
+                if pos.x.is_finite() && pos.y.is_finite() {
+                    if let Some(app) = c.apps.iter_mut().find(|a| a.id == pos.app_id) {
+                        app.canvas = Some((pos.x, pos.y));
+                    }
                 }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })
+        .await?;
     Ok(cfg)
 }
 
 #[tauri::command]
 pub async fn engine_start(state: State<'_, Arc<AppState>>) -> Result<EngineStatus, CommandError> {
-    if !is_elevated() {
+    if !state.can_control_engine() {
         return Err(CommandError::new(
             "NOT_ELEVATED",
-            "Administrator privileges are required to start packet interception.",
+            "Privileged service is not connected and Administrator privileges are required to start packet interception.",
         ));
     }
-    state.start_engine().await.map_err(CommandError::from)
+    state.start_engine().await
 }
 
 #[tauri::command]
 pub async fn engine_stop(state: State<'_, Arc<AppState>>) -> Result<EngineStatus, CommandError> {
-    state.stop_engine().await.map_err(CommandError::from)
+    state.stop_engine().await
 }
 
 #[tauri::command]
 pub fn engine_status(state: State<'_, Arc<AppState>>) -> EngineStatus {
-    state.engine.status()
+    state.status()
 }
 
 #[tauri::command]
@@ -768,10 +810,18 @@ pub fn check_is_elevated() -> bool {
 }
 
 #[tauri::command]
+pub async fn start_privileged_service(
+    state: State<'_, Arc<AppState>>,
+) -> Result<BootstrapInfo, CommandError> {
+    start_privileged_service_impl(&state).await?;
+    build_bootstrap_info(&state).await
+}
+
+#[tauri::command]
 pub fn restart_as_admin(app: tauri::AppHandle) -> Result<(), CommandError> {
     let exe =
         std::env::current_exe().map_err(|e| CommandError::new("RELAUNCH_FAILED", e.to_string()))?;
-    relaunch_elevated(&exe)?;
+    launch_elevated_with_args(&exe, None, false)?;
     app.exit(0);
     Ok(())
 }
@@ -804,10 +854,12 @@ pub async fn set_autostart_enabled(
         .await
         .map_err(|e| CommandError::new("AUTOSTART_FAILED", e.to_string()))??;
 
-    let cfg = state.update_config(|c| {
-        c.settings.autostart_with_windows = enabled;
-        Ok(())
-    })?;
+    let cfg = state
+        .update_config(|c| {
+            c.settings.autostart_with_windows = enabled;
+            Ok(())
+        })
+        .await?;
     Ok(cfg)
 }
 
@@ -832,7 +884,7 @@ pub async fn export_config_dialog(
         return Ok(false);
     };
 
-    let sanitized = state.engine.current_config().export_sanitized();
+    let sanitized = state.current_config().export_sanitized();
     let json = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| CommandError::new("CONFIG_EXPORT_FAILED", e.to_string()))?;
 
@@ -876,7 +928,10 @@ pub async fn import_config_dialog(
         .map_err(map_config_error)?;
 
     loaded.strip_credential_keys();
-    let saved = state.replace_config(loaded).map_err(CommandError::from)?;
+    let saved = state
+        .replace_config(loaded)
+        .await
+        .map_err(CommandError::from)?;
     info!(
         apps = saved.apps.len(),
         proxies = saved.proxies.len(),
@@ -886,10 +941,8 @@ pub async fn import_config_dialog(
 }
 
 #[tauri::command]
-pub async fn ensure_firewall_rule() -> Result<(), CommandError> {
-    tokio::task::spawn_blocking(ensure_firewall_rule_impl)
-        .await
-        .map_err(|e| CommandError::new("FIREWALL_RULE_FAILED", e.to_string()))?
+pub async fn ensure_firewall_rule(state: State<'_, Arc<AppState>>) -> Result<(), CommandError> {
+    state.ensure_firewall_rule().await
 }
 
 fn map_config_error(err: ConfigError) -> CommandError {
@@ -926,7 +979,7 @@ fn open_logs_folder_impl() -> Result<(), CommandError> {
 }
 
 #[cfg(windows)]
-fn ensure_firewall_rule_impl() -> Result<(), CommandError> {
+pub(crate) fn ensure_firewall_rule_impl() -> Result<(), CommandError> {
     use crate::sysutil::{current_exe_clean, hidden_command, output_text, run_capture};
 
     const FIREWALL_RULE_NAME: &str = "Easy-Proxy Local Relay";
@@ -986,12 +1039,130 @@ fn ensure_firewall_rule_impl() -> Result<(), CommandError> {
 }
 
 #[cfg(windows)]
-fn relaunch_elevated(exe: &Path) -> Result<(), CommandError> {
+async fn start_privileged_service_impl(state: &Arc<AppState>) -> Result<(), CommandError> {
+    use crate::state::map_client_error;
+    use crate::sysutil::{hidden_command, output_text, run_capture};
+
+    if state.is_service_connected() {
+        return Ok(());
+    }
+
+    if let Ok(client) =
+        pb_service::PipeClient::connect(pb_service::DEFAULT_PIPE_NAME, Duration::from_millis(350))
+            .await
+    {
+        if state.attach_service_client(client).await.is_ok() {
+            info!("reconnected to running EasyProxyService");
+            return Ok(());
+        }
+    }
+
+    let sc_started_or_running = tokio::task::spawn_blocking(|| {
+        let mut cmd = hidden_command("sc.exe");
+        cmd.args(["start", pb_service::DEFAULT_SERVICE_NAME]);
+        match run_capture(cmd, "SERVICE_START_FAILED") {
+            Ok(out) => {
+                if out.status.success() {
+                    return true;
+                }
+                let txt = output_text(&out).to_ascii_lowercase();
+                txt.contains("already running")
+                    || txt.contains("1056")
+                    || txt.contains("start_pending")
+            }
+            Err(_) => false,
+        }
+    })
+    .await
+    .unwrap_or(false);
+
+    if sc_started_or_running {
+        if let Ok(client) =
+            pb_service::PipeClient::connect(pb_service::DEFAULT_PIPE_NAME, Duration::from_secs(4))
+                .await
+        {
+            state.attach_service_client(client).await?;
+            info!("started and connected to EasyProxyService");
+            return Ok(());
+        }
+    }
+
+    let service_exe = find_service_binary()?;
+    let allowed_sid = pb_service::current_user_sid_string()
+        .map_err(|e| CommandError::new("SERVICE_START_FAILED", e.to_string()))?;
+    let pipe_name = format!(r"\\.\pipe\EasyProxyHelper-{}", std::process::id());
+    let args = format!(
+        "--helper --pipe \"{pipe_name}\" --allowed-sid \"{allowed_sid}\" --exit-on-disconnect"
+    );
+
+    launch_elevated_with_args(&service_exe, Some(&args), true)?;
+
+    let client = pb_service::PipeClient::connect(&pipe_name, Duration::from_secs(8))
+        .await
+        .map_err(map_client_error)?;
+    state.attach_service_client(client).await?;
+    info!(pipe = %pipe_name, "spawned and attached to elevated helper service");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+async fn start_privileged_service_impl(_state: &Arc<AppState>) -> Result<(), CommandError> {
+    Err(CommandError::new(
+        "UNSUPPORTED_OS",
+        "Privileged service is only supported on Windows.",
+    ))
+}
+
+#[cfg(windows)]
+fn find_service_binary() -> Result<PathBuf, CommandError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| CommandError::new("SERVICE_BINARY_NOT_FOUND", e.to_string()))?;
+    let exe_clean = PathBuf::from(clean_exe_path(&exe.to_string_lossy()));
+    if let Some(dir) = exe_clean.parent() {
+        let sibling = dir.join("easy-proxy-service.exe");
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+        #[cfg(debug_assertions)]
+        if let Some(parent) = dir.parent() {
+            let parent_sibling = parent.join("easy-proxy-service.exe");
+            if parent_sibling.is_file() {
+                return Ok(parent_sibling);
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for rel in [
+            "../../target/debug/easy-proxy-service.exe",
+            "../../target/release/easy-proxy-service.exe",
+        ] {
+            let candidate = manifest_dir.join(rel);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err(CommandError::new(
+        "SERVICE_BINARY_NOT_FOUND",
+        "Could not locate easy-proxy-service.exe next to the application executable.",
+    ))
+}
+
+#[cfg(windows)]
+fn launch_elevated_with_args(
+    exe: &Path,
+    args: Option<&str>,
+    hidden: bool,
+) -> Result<(), CommandError> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
     let verb: Vec<u16> = OsStr::new("runas")
         .encode_wide()
@@ -1002,30 +1173,54 @@ fn relaunch_elevated(exe: &Path) -> Result<(), CommandError> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+    let params_wide: Option<Vec<u16>> = args.map(|a| {
+        OsStr::new(a)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    });
+    let dir_wide: Option<Vec<u16>> = exe.parent().map(|d| {
+        d.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    });
 
-    // SAFETY: `verb` and `file` are valid NUL-terminated UTF-16 strings.
+    let params_ptr = params_wide
+        .as_ref()
+        .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
+    let dir_ptr = dir_wide
+        .as_ref()
+        .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
+    let show_cmd = if hidden { SW_HIDE } else { SW_SHOWNORMAL };
+
+    // SAFETY: `verb`, `file`, `params_ptr`, and `dir_ptr` are valid NUL-terminated UTF-16 strings (or NULL).
     let hinst = unsafe {
         ShellExecuteW(
             None,
             PCWSTR(verb.as_ptr()),
             PCWSTR(file.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
+            params_ptr,
+            dir_ptr,
+            show_cmd,
         )
     };
     if (hinst.0 as usize) <= 32 {
         warn!(code = hinst.0 as usize, "ShellExecuteW(runas) failed");
         return Err(CommandError::new(
             "UAC_CANCELLED",
-            "Could not restart with Administrator privileges.",
+            "Administrator elevation prompt was cancelled or failed.",
         ));
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn relaunch_elevated(_exe: &Path) -> Result<(), CommandError> {
+fn launch_elevated_with_args(
+    _exe: &Path,
+    _args: Option<&str>,
+    _hidden: bool,
+) -> Result<(), CommandError> {
     Err(CommandError::new(
         "UNSUPPORTED_OS",
         "UAC elevation is only supported on Windows.",
@@ -1046,6 +1241,8 @@ mod tests {
             config: Config::default(),
             status: EngineStatus::Stopped,
             elevated: false,
+            service_connected: true,
+            service_mode: Some("service".into()),
             config_path: r"C:\Users\me\AppData\Roaming\Easy-Proxy\config\config.json".into(),
             recovery_notice: None,
             logs_dir: r"C:\Users\me\AppData\Roaming\Easy-Proxy\config\logs".into(),
@@ -1054,6 +1251,9 @@ mod tests {
         };
 
         let val = serde_json::to_value(&info).unwrap();
+        assert_eq!(val["elevated"], false);
+        assert_eq!(val["service_connected"], true);
+        assert_eq!(val["service_mode"], "service");
         assert_eq!(
             val["logs_dir"],
             r"C:\Users\me\AppData\Roaming\Easy-Proxy\config\logs"

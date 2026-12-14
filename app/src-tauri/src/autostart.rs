@@ -1,8 +1,9 @@
 //! Windows autostart via Task Scheduler (Section 13.1).
 //!
-//! Easy-Proxy requires Administrator rights, and `HKCU\...\Run` entries cannot launch
-//! elevated apps without a UAC prompt, so autostart is implemented as a Scheduled
-//! Task named `Easy-Proxy` (`schtasks.exe /SC ONLOGON /RL HIGHEST /F`).
+//! Because `Easy-Proxy.exe` runs `asInvoker` (without requiring UAC elevation),
+//! autostart creates a standard-user logon Scheduled Task named `Easy-Proxy`
+//! (`schtasks.exe /Create /TN Easy-Proxy /TR "<exe>" /SC ONLOGON /F`) without
+//! `/RL HIGHEST`, so standard users can toggle autostart without UAC prompts.
 //! We NEVER write the `Run` registry key.
 
 /// Name of the Scheduled Task used for autostart.
@@ -23,11 +24,19 @@ fn format_task_run(exe_path: &str) -> String {
     format!("\"{clean}\"")
 }
 
+/// Builds the `schtasks.exe /Create` argument list for non-elevated `ONLOGON` autostart.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn build_create_task_args(task_run: &str) -> [&str; 8] {
+    [
+        "/Create", "/TN", TASK_NAME, "/TR", task_run, "/SC", "ONLOGON", "/F",
+    ]
+}
+
 #[cfg(windows)]
 mod imp {
     use tracing::info;
 
-    use super::{format_task_run, LEGACY_TASK_NAME, TASK_NAME};
+    use super::{build_create_task_args, format_task_run, LEGACY_TASK_NAME, TASK_NAME};
     use crate::commands::CommandError;
     use crate::sysutil::{current_exe_clean, hidden_command, output_text, run_capture};
 
@@ -61,9 +70,7 @@ mod imp {
         let task_run = format_task_run(&exe);
 
         let mut cmd = hidden_command("schtasks.exe");
-        cmd.args(["/Create", "/TN", TASK_NAME, "/TR"])
-            .arg(&task_run)
-            .args(["/SC", "ONLOGON", "/RL", "HIGHEST", "/F"]);
+        cmd.args(build_create_task_args(&task_run));
 
         let out = run_capture(cmd, "AUTOSTART_FAILED")?;
         if out.status.success() {
@@ -91,12 +98,12 @@ mod imp {
         }
     }
 
-    fn map_schtasks_error(text: &str) -> CommandError {
+    pub(super) fn map_schtasks_error(text: &str) -> CommandError {
         let lower = text.to_ascii_lowercase();
         if lower.contains("access is denied") || lower.contains("0x80070005") {
             CommandError::new(
-                "NOT_ELEVATED",
-                "Administrator privileges are required to change autostart.",
+                "AUTOSTART_FAILED",
+                format!("Task Scheduler denied access while updating autostart: {text}"),
             )
         } else {
             CommandError::new("AUTOSTART_FAILED", format!("schtasks failed: {text}"))
@@ -137,5 +144,35 @@ mod tests {
             format_task_run(r#"  "C:\Easy-Proxy\Easy-Proxy.exe"  "#),
             r#""C:\Easy-Proxy\Easy-Proxy.exe""#
         );
+    }
+
+    #[test]
+    fn create_task_args_omit_highest_run_level_for_as_invoker() {
+        let task_run = format_task_run(r"C:\Program Files\Easy-Proxy\Easy-Proxy.exe");
+        let args = build_create_task_args(&task_run);
+        assert!(!args.contains(&"/RL"));
+        assert!(!args.contains(&"HIGHEST"));
+        assert_eq!(
+            args,
+            [
+                "/Create",
+                "/TN",
+                "Easy-Proxy",
+                "/TR",
+                r#""C:\Program Files\Easy-Proxy\Easy-Proxy.exe""#,
+                "/SC",
+                "ONLOGON",
+                "/F",
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn schtasks_error_maps_cleanly_to_autostart_failed() {
+        let denied = imp::map_schtasks_error("ERROR: Access is denied. (0x80070005)");
+        assert_eq!(denied.code, "AUTOSTART_FAILED");
+        let generic = imp::map_schtasks_error("ERROR: The system cannot find the file specified.");
+        assert_eq!(generic.code, "AUTOSTART_FAILED");
     }
 }

@@ -174,15 +174,15 @@ if ($resolvedHooks -ne $HooksNshPath) {
 }
 
 $hooksText = Get-Content -LiteralPath $HooksNshPath -Raw -Encoding UTF8
-foreach ($token in @("NSIS_HOOK_POSTINSTALL", "NSIS_HOOK_PREUNINSTALL", "NSIS_HOOK_POSTUNINSTALL", "nsExec::ExecToLog", "IfSilent", "Easy-Proxy Local Relay", "sc.exe", "schtasks.exe")) {
+foreach ($token in @("NSIS_HOOK_PREINSTALL", "NSIS_HOOK_POSTINSTALL", "NSIS_HOOK_PREUNINSTALL", "NSIS_HOOK_POSTUNINSTALL", "nsExec::ExecToLog", "IfSilent", "Easy-Proxy Local Relay", "EasyProxyService", "AllowedUserSid", "sc.exe", "schtasks.exe")) {
     if ($hooksText -notmatch [regex]::Escape($token)) {
         throw "Expected '$token' inside $HooksNshPath."
     }
 }
 
 $resourceProps = @($bundleConf.bundle.resources.PSObject.Properties | ForEach-Object { $_.Name })
-if ($resourceProps.Count -lt 2) {
-    throw "Expected WinDivert resource mappings in $BundleConfPath."
+if ($resourceProps.Count -lt 3 -or (@($resourceProps | Where-Object { $_ -match "easy-proxy-service\.exe" }).Count -eq 0)) {
+    throw "Expected WinDivert and easy-proxy-service.exe resource mappings in $BundleConfPath."
 }
 
 Write-Host "  Config OK: $($tauriConf.productName) v$($tauriConf.version) (binary: $($tauriConf.mainBinaryName).exe)"
@@ -259,7 +259,7 @@ $OriginalCargoTargetDir = $env:CARGO_TARGET_DIR
 $BaseCargoTargetDir = Resolve-CargoTargetDirectory -RepoRoot $RepoRoot
 $ProfileSubdir = if ($DryRun) { "debug" } else { "release" }
 $ProfileTargetDir = Join-Path $BaseCargoTargetDir $ProfileSubdir
-$CheckFiles = @("WinDivert64.sys", "WinDivert.dll", "$($tauriConf.mainBinaryName).exe", "approute-app.exe")
+$CheckFiles = @("WinDivert64.sys", "WinDivert.dll", "$($tauriConf.mainBinaryName).exe", "approute-app.exe", "easy-proxy-service.exe")
 $LockedFiles = @($CheckFiles | ForEach-Object { Join-Path $ProfileTargetDir $_ } | Where-Object { Test-FileLocked $_ })
 
 if ($LockedFiles.Count -gt 0) {
@@ -314,7 +314,7 @@ if ($LockedFiles.Count -gt 0) {
 
 try {
 if ($DryRun) {
-    Write-Step "DryRun: running cargo check -p approute-app with bundle resource overlay"
+    Write-Step "DryRun: running cargo check -p pb-service and -p approute-app with bundle resource overlay"
 
     $DistDir = Join-Path $UiDir "dist"
     $CreatedStubDist = $false
@@ -324,8 +324,16 @@ if ($DryRun) {
         $CreatedStubDist = $true
     }
 
+    $StagedServiceExe = Join-Path $StagingDir "easy-proxy-service.exe"
+    $CreatedStubServiceExe = $false
+    if (-not (Test-Path -LiteralPath $StagedServiceExe)) {
+        Set-Content -LiteralPath $StagedServiceExe -Value "" -Encoding ASCII
+        $CreatedStubServiceExe = $true
+    }
+
     $PrevTauriConfig = $env:TAURI_CONFIG
     try {
+        Invoke-Checked -FilePath $ToolPaths["cargo"] -Arguments @("check", "-p", "pb-service") -WorkingDirectory $RepoRoot -Description "cargo check -p pb-service"
         $env:TAURI_CONFIG = Get-Content -LiteralPath $BundleConfPath -Raw -Encoding UTF8
         Invoke-Checked -FilePath $ToolPaths["cargo"] -Arguments @("check", "-p", "approute-app") -WorkingDirectory $RepoRoot -Description "cargo check -p approute-app"
     } finally {
@@ -333,6 +341,9 @@ if ($DryRun) {
             Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
         } else {
             $env:TAURI_CONFIG = $PrevTauriConfig
+        }
+        if ($CreatedStubServiceExe -and (Test-Path -LiteralPath $StagedServiceExe)) {
+            Remove-Item -LiteralPath $StagedServiceExe -Force
         }
         if ($CreatedStubDist -and (Test-Path -LiteralPath $DistDir)) {
             Remove-Item -LiteralPath $DistDir -Recurse -Force
@@ -342,6 +353,21 @@ if ($DryRun) {
     Write-Host "`n[PASS] Dry-run validation succeeded (configs, NSIS hooks, WinDivert staging, cargo check)." -ForegroundColor Green
     exit 0
 }
+
+Write-Step "Building privileged service binary (easy-proxy-service)"
+Invoke-Checked -FilePath $ToolPaths["cargo"] -Arguments @("build", "--release", "-p", "pb-service", "--bin", "easy-proxy-service") -WorkingDirectory $RepoRoot -Description "cargo build --release -p pb-service --bin easy-proxy-service"
+
+$BuiltServiceExe = Join-Path $EffectiveTargetDir "release\easy-proxy-service.exe"
+if (-not (Test-Path -LiteralPath $BuiltServiceExe)) {
+    throw "Built easy-proxy-service.exe not found at: $BuiltServiceExe"
+}
+$StagedServiceExe = Join-Path $StagingDir "easy-proxy-service.exe"
+Copy-Item -LiteralPath $BuiltServiceExe -Destination $StagedServiceExe -Force
+$StagedServiceItem = Get-Item -LiteralPath $StagedServiceExe
+if ($StagedServiceItem.Length -le 0) {
+    throw "Staged file is empty: $StagedServiceExe"
+}
+Write-Host ("  Staged {0,-22} ({1:N0} bytes)" -f $StagedServiceItem.Name, $StagedServiceItem.Length)
 
 $NodeModulesDir = Join-Path $UiDir "node_modules"
 if (-not (Test-Path -LiteralPath $NodeModulesDir)) {

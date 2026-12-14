@@ -16,6 +16,7 @@ import {
   type EngineStatus,
   type ProxyHealth,
   type ProxyInput,
+  type ServiceMode,
   type Settings,
   type StatsSnapshot,
   type Target,
@@ -41,10 +42,13 @@ interface AppStore {
   config: Config | null;
   status: EngineStatus;
   elevated: boolean;
+  serviceConnected: boolean;
+  serviceMode: ServiceMode | null;
   configPath: string;
   logsDir: string;
   autostartEnabled: boolean;
   busyEngine: boolean;
+  busyService: boolean;
   viewMode: ViewMode;
   iconCache: Record<string, string | null>;
   childTreeByApp: Record<string, ChildProcessNode[]>;
@@ -73,6 +77,7 @@ interface AppStore {
 
   startEngine: () => Promise<void>;
   stopEngine: () => Promise<void>;
+  startPrivilegedService: () => Promise<void>;
   restartAsAdmin: () => Promise<void>;
   ensureFirewallRule: () => Promise<void>;
 
@@ -205,11 +210,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
   initialized: false,
   config: null,
   status: { state: 'stopped' },
-  elevated: true,
+  elevated: false,
+  serviceConnected: false,
+  serviceMode: null,
   configPath: '',
   logsDir: '',
   autostartEnabled: false,
   busyEngine: false,
+  busyService: false,
   viewMode: 'canvas',
   iconCache: {},
   childTreeByApp: {},
@@ -259,6 +267,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       config,
       status: boot.status,
       elevated: boot.elevated,
+      serviceConnected: boot.service_connected ?? false,
+      serviceMode: boot.service_mode ?? null,
       configPath: boot.config_path,
       logsDir: boot.logs_dir ?? '',
       autostartEnabled: boot.autostart_enabled ?? config.settings.autostart_with_windows ?? false,
@@ -382,6 +392,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
           return { banners, loopGuardExes };
         });
       },
+      onServiceStatus: ({ service_connected, service_mode }) => {
+        set((s) => ({
+          serviceConnected: service_connected,
+          serviceMode: service_mode,
+          status:
+            !service_connected && !s.elevated ? { state: 'stopped' } : s.status,
+          stats: !service_connected && !s.elevated ? null : s.stats,
+        }));
+      },
     });
 
     return unsubscribe;
@@ -474,6 +493,35 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set({ lastError: extractError(err) });
     } finally {
       set({ busyEngine: false });
+    }
+  },
+
+  async startPrivilegedService() {
+    set({ busyService: true, lastError: null });
+    try {
+      const boot = await api.startPrivilegedService();
+      set((s) => ({
+        elevated: boot.elevated,
+        serviceConnected: boot.service_connected ?? false,
+        serviceMode: boot.service_mode ?? null,
+        status: boot.status,
+        proxyHealth: { ...s.proxyHealth, ...(boot.proxy_health ?? {}) },
+        banners: s.banners.filter((b) => b.id !== 'service-error'),
+      }));
+      void get().refreshChildTree();
+    } catch (err) {
+      const parsed = extractError(err);
+      set((s) => ({
+        lastError: parsed,
+        banners: pushUniqueBanner(s.banners, {
+          id: 'service-error',
+          kind: 'error',
+          code: parsed.code,
+          message: parsed.message,
+        }),
+      }));
+    } finally {
+      set({ busyService: false });
     }
   },
 

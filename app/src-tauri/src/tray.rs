@@ -26,7 +26,7 @@ pub struct TrayController {
 
 impl TrayController {
     pub fn setup(app: &tauri::AppHandle, state: Arc<AppState>) -> tauri::Result<Self> {
-        let initial_status = state.engine.status();
+        let initial_status = state.status();
         let toggle_item = MenuItem::with_id(
             app,
             MENU_ID_TOGGLE,
@@ -111,26 +111,26 @@ pub fn graceful_quit(app: tauri::AppHandle, state: Arc<AppState>) {
         let _ = win.hide();
     }
     tauri::async_runtime::spawn(async move {
-        let _ = tokio::time::timeout(Duration::from_secs(5), state.stop_engine()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), state.shutdown_on_exit()).await;
         app.exit(0);
     });
 }
 
-async fn toggle_engine(app: &tauri::AppHandle, state: &AppState) {
-    match state.engine.status() {
+async fn toggle_engine(app: &tauri::AppHandle, state: &Arc<AppState>) {
+    match state.status() {
         EngineStatus::Running | EngineStatus::Starting => {
             if let Err(err) = state.stop_engine().await {
-                warn!("tray stop_engine failed: {err:#}");
+                warn!("tray stop_engine failed: {}", err.message);
             }
         }
         EngineStatus::Stopped | EngineStatus::Error(_) => {
-            if !pb_procinfo::is_elevated() {
-                warn!("tray start_engine ignored: process is not elevated");
+            if !state.can_control_engine() {
+                warn!("tray start_engine ignored: privileged service not connected and process not elevated");
                 show_main_window(app);
                 return;
             }
             if let Err(err) = state.start_engine().await {
-                warn!("tray start_engine failed: {err:#}");
+                warn!("tray start_engine failed: {}", err.message);
                 show_main_window(app);
             }
         }
