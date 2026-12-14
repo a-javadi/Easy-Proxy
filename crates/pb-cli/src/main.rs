@@ -479,6 +479,7 @@ async fn run_bench(megabytes: usize) -> Result<()> {
         include_children: false,
         target: Target::Proxy(proxy_id),
         canvas: None,
+        child_rules: Vec::new(),
     });
 
     let mock = Arc::new(MockInterceptor::new());

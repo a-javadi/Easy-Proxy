@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pb_core::{
-    normalize_exe_path, AppEntry, Config, ConfigError, EngineStatus, Proxy, ProxyHealth, ProxyKind,
-    Target,
+    clean_exe_path, normalize_exe_path, AppChildGroup, AppEntry, ChildRule, Config, ConfigError,
+    EngineStatus, Proxy, ProxyHealth, ProxyKind, Target,
 };
 use pb_procinfo::{
     extract_exe_icon_data_url, is_elevated, list_grouped_processes, resolve_exe_display_name,
@@ -151,19 +151,36 @@ fn validate_proxy_input(input: &ProxyInput) -> Result<(), CommandError> {
 
 fn validate_exe_path(exe_path: &str) -> Result<String, CommandError> {
     let trimmed = exe_path.trim().trim_matches('"');
-    if trimmed.is_empty() || trimmed.len() > 1024 {
+    let cleaned = clean_exe_path(trimmed);
+    if cleaned.is_empty() || cleaned.len() > 1024 {
         return Err(CommandError::new(
             "INVALID_EXE_PATH",
             "Executable path is empty or too long.",
         ));
     }
-    if !trimmed.to_ascii_lowercase().ends_with(".exe") {
+    let file_name = cleaned.rsplit('\\').next().unwrap_or(&cleaned);
+    if !file_name.to_ascii_lowercase().ends_with(".exe") {
         return Err(CommandError::new(
             "INVALID_EXE_EXTENSION",
             "Only Windows executable (.exe) files can be added.",
         ));
     }
-    Ok(trimmed.to_string())
+    if file_name.len() <= 4 || cleaned.chars().any(char::is_control) {
+        return Err(CommandError::new(
+            "INVALID_EXE_PATH",
+            "Executable filename cannot be empty or contain control characters.",
+        ));
+    }
+    Ok(cleaned)
+}
+
+fn validate_target_proxy(c: &Config, target: Target) -> anyhow::Result<()> {
+    if let Target::Proxy(pid) = target {
+        if !c.proxies.iter().any(|p| p.id == pid) {
+            anyhow::bail!("target proxy {pid} does not exist");
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -351,6 +368,11 @@ fn apply_delete_proxy(c: &mut Config, id: Uuid, mode: DeleteProxyMode) -> Option
         if app.target == Target::Proxy(id) {
             app.target = replacement;
         }
+        for rule in &mut app.child_rules {
+            if rule.target == Target::Proxy(id) {
+                rule.target = replacement;
+            }
+        }
     }
     if c.settings.default_target == Target::Proxy(id) {
         c.settings.default_target = replacement;
@@ -487,6 +509,7 @@ pub fn add_apps(
                     include_children: true,
                     target: Target::Direct,
                     canvas: Some((40.0, 176.0 + idx * 116.0)),
+                    child_rules: Vec::new(),
                 });
             }
         }
@@ -511,11 +534,7 @@ pub fn set_app_target(
     target: Target,
 ) -> Result<Config, CommandError> {
     let cfg = state.update_config(|c| {
-        if let Target::Proxy(pid) = target {
-            if !c.proxies.iter().any(|p| p.id == pid) {
-                anyhow::bail!("target proxy {pid} does not exist");
-            }
-        }
+        validate_target_proxy(c, target)?;
         let Some(app) = c.apps.iter_mut().find(|a| a.id == app_id) else {
             anyhow::bail!("app {app_id} not found");
         };
@@ -526,11 +545,7 @@ pub fn set_app_target(
 }
 
 fn apply_set_default_target(c: &mut Config, target: Target) -> anyhow::Result<()> {
-    if let Target::Proxy(pid) = target {
-        if !c.proxies.iter().any(|p| p.id == pid) {
-            anyhow::bail!("target proxy {pid} does not exist");
-        }
-    }
+    validate_target_proxy(c, target)?;
     c.settings.default_target = target;
     Ok(())
 }
@@ -558,6 +573,96 @@ pub fn set_app_children(
         app.include_children = include_children;
         Ok(())
     })?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub fn get_app_children_tree(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<AppChildGroup>, CommandError> {
+    let cfg = state.engine.current_config();
+    Ok(state.engine.process_tracker().child_tree_snapshot(&cfg))
+}
+
+fn apply_set_child_rule(
+    c: &mut Config,
+    parent_app_id: Uuid,
+    clean_path: String,
+    display_name: Option<String>,
+    target: Target,
+) -> anyhow::Result<()> {
+    validate_target_proxy(c, target)?;
+    let Some(app) = c.apps.iter_mut().find(|a| a.id == parent_app_id) else {
+        anyhow::bail!("app {parent_app_id} not found");
+    };
+    let norm = normalize_exe_path(&clean_path);
+    if norm == normalize_exe_path(&app.exe_path) {
+        anyhow::bail!("child rule cannot target the parent executable itself");
+    }
+
+    let trimmed_display = display_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let Some(existing) = app
+        .child_rules
+        .iter_mut()
+        .find(|r| normalize_exe_path(&r.exe_path) == norm)
+    {
+        existing.exe_path = clean_path;
+        existing.target = target;
+        if let Some(name) = trimmed_display {
+            existing.display_name = name;
+        }
+    } else {
+        let resolved_display =
+            trimmed_display.unwrap_or_else(|| resolve_exe_display_name(&clean_path));
+        app.child_rules.push(ChildRule {
+            id: Uuid::new_v4(),
+            exe_path: clean_path,
+            display_name: resolved_display,
+            target,
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_child_rule(
+    state: State<'_, Arc<AppState>>,
+    parent_app_id: Uuid,
+    exe_path: String,
+    display_name: Option<String>,
+    target: Target,
+) -> Result<Config, CommandError> {
+    let clean_path = validate_exe_path(&exe_path)?;
+    let cfg = state.update_config(|c| {
+        apply_set_child_rule(c, parent_app_id, clean_path, display_name, target)
+    })?;
+    info!(%parent_app_id, ?target, "updated child rule");
+    Ok(cfg)
+}
+
+fn apply_remove_child_rule(
+    c: &mut Config,
+    parent_app_id: Uuid,
+    rule_id: Uuid,
+) -> anyhow::Result<()> {
+    let Some(app) = c.apps.iter_mut().find(|a| a.id == parent_app_id) else {
+        anyhow::bail!("app {parent_app_id} not found");
+    };
+    app.child_rules.retain(|r| r.id != rule_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_child_rule(
+    state: State<'_, Arc<AppState>>,
+    parent_app_id: Uuid,
+    rule_id: Uuid,
+) -> Result<Config, CommandError> {
+    let cfg = state.update_config(|c| apply_remove_child_rule(c, parent_app_id, rule_id))?;
+    info!(%parent_app_id, %rule_id, "removed child rule");
     Ok(cfg)
 }
 
@@ -923,6 +1028,7 @@ mod tests {
             include_children: true,
             target: Target::Proxy(p1),
             canvas: None,
+            child_rules: Vec::new(),
         });
 
         assert!(apply_set_default_target(&mut cfg, Target::Proxy(missing)).is_err());
@@ -933,5 +1039,114 @@ mod tests {
         assert_eq!(removed_key.as_deref(), Some("cred:p1"));
         assert_eq!(cfg.settings.default_target, Target::Direct);
         assert_eq!(cfg.apps[0].target, Target::Direct);
+    }
+
+    #[test]
+    fn set_remove_child_rule_and_delete_proxy_cleanup() {
+        let p1 = Uuid::new_v4();
+        let p2 = Uuid::new_v4();
+        let missing_proxy = Uuid::new_v4();
+        let app_id = Uuid::new_v4();
+
+        let mut cfg = Config::default();
+        cfg.proxies.push(Proxy {
+            id: p1,
+            name: "p1".into(),
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 10808,
+            username: None,
+            credential_key: None,
+        });
+        cfg.proxies.push(Proxy {
+            id: p2,
+            name: "p2".into(),
+            kind: ProxyKind::Http,
+            host: "127.0.0.1".into(),
+            port: 8080,
+            username: None,
+            credential_key: None,
+        });
+        cfg.apps.push(AppEntry {
+            id: app_id,
+            exe_path: r"C:\Apps\Codex.exe".into(),
+            display_name: "Codex".into(),
+            include_children: true,
+            target: Target::Proxy(p1),
+            canvas: None,
+            child_rules: Vec::new(),
+        });
+
+        // Path validation accepts full path and basename, rejects invalid paths and parent self-target
+        let py_clean = validate_exe_path(r"\\?\C:/Python312/Python.exe").unwrap();
+        assert_eq!(py_clean, r"C:\Python312\Python.exe");
+        assert_eq!(validate_exe_path("ssh.exe").unwrap(), "ssh.exe");
+        assert!(validate_exe_path("").is_err());
+        assert!(validate_exe_path(".exe").is_err());
+        assert!(validate_exe_path("script.bat").is_err());
+
+        // Missing proxy / missing app / self-exe rejected
+        assert!(apply_set_child_rule(
+            &mut cfg,
+            app_id,
+            py_clean.clone(),
+            None,
+            Target::Proxy(missing_proxy)
+        )
+        .is_err());
+        assert!(apply_set_child_rule(
+            &mut cfg,
+            Uuid::new_v4(),
+            py_clean.clone(),
+            None,
+            Target::Direct
+        )
+        .is_err());
+        assert!(apply_set_child_rule(
+            &mut cfg,
+            app_id,
+            r"c:\apps\codex.exe".into(),
+            None,
+            Target::Direct
+        )
+        .is_err());
+
+        // Add child rule by full path
+        apply_set_child_rule(
+            &mut cfg,
+            app_id,
+            py_clean,
+            Some("Python Override".into()),
+            Target::Proxy(p2),
+        )
+        .unwrap();
+        assert_eq!(cfg.apps[0].child_rules.len(), 1);
+        let rule_id = cfg.apps[0].child_rules[0].id;
+        assert_eq!(cfg.apps[0].child_rules[0].display_name, "Python Override");
+        assert_eq!(cfg.apps[0].child_rules[0].target, Target::Proxy(p2));
+
+        // Update existing child rule with differently cased/formatted same normalized path keeps same id
+        let py_alt = validate_exe_path(r"c:\python312\python.exe").unwrap();
+        apply_set_child_rule(&mut cfg, app_id, py_alt, None, Target::Direct).unwrap();
+        assert_eq!(cfg.apps[0].child_rules.len(), 1);
+        assert_eq!(cfg.apps[0].child_rules[0].id, rule_id);
+        assert_eq!(cfg.apps[0].child_rules[0].target, Target::Direct);
+        assert_eq!(cfg.apps[0].child_rules[0].display_name, "Python Override");
+
+        // Add basename child rule targeting p1
+        let ssh_clean = validate_exe_path("ssh.exe").unwrap();
+        apply_set_child_rule(&mut cfg, app_id, ssh_clean, None, Target::Proxy(p1)).unwrap();
+        assert_eq!(cfg.apps[0].child_rules.len(), 2);
+
+        // delete_proxy updates matching app.child_rules to replacement
+        apply_delete_proxy(&mut cfg, p1, DeleteProxyMode::BlockApps);
+        assert_eq!(cfg.apps[0].target, Target::Block);
+        assert_eq!(cfg.apps[0].child_rules[0].target, Target::Direct);
+        assert_eq!(cfg.apps[0].child_rules[1].target, Target::Block);
+
+        // remove_child_rule deletes only the matching rule
+        apply_remove_child_rule(&mut cfg, app_id, rule_id).unwrap();
+        assert_eq!(cfg.apps[0].child_rules.len(), 1);
+        assert_eq!(cfg.apps[0].child_rules[0].exe_path, "ssh.exe");
     }
 }
