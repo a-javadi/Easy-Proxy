@@ -221,7 +221,11 @@ impl AppState {
             .filter(|p| p.is_local_loopback())
             .map(|p| p.port)
             .collect();
-        let pids = find_local_tcp_listener_pids(&local_ports);
+        let pids = if local_ports.is_empty() {
+            HashSet::new()
+        } else {
+            find_local_tcp_listener_pids(&local_ports)
+        };
         self.engine.rule_engine().set_local_proxy_pids(pids);
     }
 
@@ -230,14 +234,14 @@ impl AppState {
         self.refresh_loop_guard_now(&current_cfg);
         self.engine.start().await?;
 
-        // Start periodic loop-guard refresh while running.
+        // Start periodic loop-guard refresh (500ms) while running so newly spawned local proxies are excluded promptly.
         let mut lg_guard = self.loop_guard_task.lock().await;
         if let Some(old) = lg_guard.take() {
             old.abort();
         }
         let engine_ref = Arc::clone(&self.engine);
         *lg_guard = Some(tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(2));
+            let mut ticker = tokio::time::interval(Duration::from_millis(500));
             loop {
                 ticker.tick().await;
                 let cfg = engine_ref.current_config();
@@ -247,7 +251,11 @@ impl AppState {
                     .filter(|p| p.is_local_loopback())
                     .map(|p| p.port)
                     .collect();
-                let pids = find_local_tcp_listener_pids(&ports);
+                let pids = if ports.is_empty() {
+                    HashSet::new()
+                } else {
+                    find_local_tcp_listener_pids(&ports)
+                };
                 engine_ref.rule_engine().set_local_proxy_pids(pids);
             }
         }));

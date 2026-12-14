@@ -53,6 +53,7 @@ interface AppStore {
   connectionsPaused: boolean;
   highlightedAppId: string | null;
   activeAppTimestamps: Record<string, number>;
+  defaultActiveTimestamp: number;
   loopGuardExes: Record<string, boolean>;
   banners: AppBanner[];
   lastError: { code: string; message: string } | null;
@@ -75,6 +76,7 @@ interface AppStore {
   addApps: (entries: AddAppInput[]) => Promise<void>;
   removeApp: (appId: string) => Promise<void>;
   setAppTarget: (appId: string, target: Target) => Promise<void>;
+  setDefaultTarget: (target: Target) => Promise<void>;
   setAppChildren: (appId: string, includeChildren: boolean) => Promise<void>;
   setAppPositions: (positions: AppPositionUpdate[]) => Promise<void>;
 
@@ -107,6 +109,7 @@ function normalizeConfig(cfg: Config): Config {
     ...cfg,
     settings: {
       ...cfg.settings,
+      default_target: cfg.settings.default_target ?? { type: 'direct' },
       minimize_to_tray: cfg.settings.minimize_to_tray ?? true,
       health_check_interval_secs: cfg.settings.health_check_interval_secs ?? 60,
     },
@@ -206,6 +209,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   connectionsPaused: false,
   highlightedAppId: null,
   activeAppTimestamps: {},
+  defaultActiveTimestamp: 0,
   loopGuardExes: {},
   banners: [],
   lastError: null,
@@ -279,6 +283,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         set((s) => {
           let activeChanged = false;
           let nextActive = s.activeAppTimestamps;
+          let nextDefaultActive = s.defaultActiveTimestamp;
           for (const ev of batch) {
             if (ev.app_id) {
               if (!activeChanged) {
@@ -286,17 +291,26 @@ export const useAppStore = create<AppStore>((set, get) => ({
                 activeChanged = true;
               }
               nextActive[ev.app_id] = now;
+            } else {
+              nextDefaultActive = now;
             }
           }
 
           if (s.connectionsPaused) {
-            return activeChanged ? { activeAppTimestamps: nextActive } : {};
+            if (activeChanged || nextDefaultActive !== s.defaultActiveTimestamp) {
+              return {
+                activeAppTimestamps: nextActive,
+                defaultActiveTimestamp: nextDefaultActive,
+              };
+            }
+            return {};
           }
 
           const nextConnections = applyConnectionsBatch(s.recentConnections, batch);
           return {
             recentConnections: nextConnections,
             activeAppTimestamps: nextActive,
+            defaultActiveTimestamp: nextDefaultActive,
           };
         });
       },
@@ -508,6 +522,27 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     try {
       const config = normalizeConfig(await api.setAppTarget(appId, target));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ config: prev, lastError: extractError(err) });
+    }
+  },
+
+  async setDefaultTarget(target) {
+    const prev = get().config;
+    if (prev) {
+      set({
+        config: {
+          ...prev,
+          settings: {
+            ...prev.settings,
+            default_target: target,
+          },
+        },
+      });
+    }
+    try {
+      const config = normalizeConfig(await api.setDefaultTarget(target));
       set({ config, lastError: null });
     } catch (err) {
       set({ config: prev, lastError: extractError(err) });

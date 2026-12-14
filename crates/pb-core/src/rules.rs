@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -17,6 +18,7 @@ use crate::tracker::ProcessTracker;
 struct CompiledRules {
     proxy_ids: HashSet<Uuid>,
     app_targets: HashMap<Uuid, Target>,
+    default_target: Target,
     proxy_lan: bool,
     bypass_cidrs: Vec<IpNet>,
     fail_closed: bool,
@@ -37,6 +39,7 @@ impl CompiledRules {
         Ok(Self {
             proxy_ids,
             app_targets,
+            default_target: cfg.settings.default_target,
             proxy_lan: cfg.settings.proxy_lan,
             bypass_cidrs,
             fail_closed: cfg.settings.fail_closed,
@@ -54,6 +57,8 @@ pub struct RuleEngine {
     local_proxy_pids: ArcSwap<HashSet<u32>>,
     /// Tracks PIDs for which we already emitted a loop-guard warning to avoid log spam.
     warned_loop_pids: DashSet<u32>,
+    /// Ensures a missing proxy in `default_target` emits at most one warning per config reload.
+    warned_missing_default: AtomicBool,
 }
 
 impl RuleEngine {
@@ -72,6 +77,7 @@ impl RuleEngine {
             compiled: ArcSwap::from_pointee(compiled),
             local_proxy_pids: ArcSwap::from_pointee(HashSet::new()),
             warned_loop_pids: DashSet::new(),
+            warned_missing_default: AtomicBool::new(false),
         })
     }
 
@@ -81,6 +87,7 @@ impl RuleEngine {
         self.compiled.store(Arc::new(compiled));
         self.tracker.set_rules(&cfg.apps);
         self.warned_loop_pids.clear();
+        self.warned_missing_default.store(false, Ordering::Release);
         Ok(())
     }
 
@@ -96,16 +103,26 @@ impl RuleEngine {
 
 impl Decider for RuleEngine {
     fn decide(&self, conn: &NewConn) -> Decision {
-        // 1. Loop guard (mandatory): Easy-Proxy's own PID is always Direct.
+        // 1. Loop guard (mandatory): Easy-Proxy's own PID and kernel pseudo-PIDs are always Direct.
         if conn.pid == 0 || conn.pid == self.own_pid {
             return Decision::Direct;
         }
+        #[cfg(windows)]
+        if conn.pid == 4 {
+            return Decision::Direct;
+        }
+
+        let rules = self.compiled.load();
 
         // Check local proxy listener PIDs (Scenario S6).
         let proxy_pids = self.local_proxy_pids.load();
         if proxy_pids.contains(&conn.pid) {
             if let Some(proc_info) = self.tracker.lookup(conn.pid) {
-                if proc_info.matched_app.is_some() && self.warned_loop_pids.insert(conn.pid) {
+                let explicitly_non_direct = proc_info
+                    .matched_app
+                    .and_then(|id| rules.app_targets.get(&id))
+                    .is_some_and(|t| !matches!(t, Target::Direct));
+                if explicitly_non_direct && self.warned_loop_pids.insert(conn.pid) {
                     self.events.emit(Event::Warning(format!(
                         "Loop guard: process `{}` (PID {}) is listening on a configured local proxy port; keeping its traffic direct.",
                         proc_info.exe_path, conn.pid
@@ -114,8 +131,6 @@ impl Decider for RuleEngine {
             }
             return Decision::Direct;
         }
-
-        let rules = self.compiled.load();
 
         // 2. Destination bypass checks (loopback, link-local, multicast, broadcast, LAN, bypass CIDRs).
         let dst_ip = conn.dst.ip();
@@ -132,18 +147,25 @@ impl Decider for RuleEngine {
         }
 
         // 3 & 4. Lookup owning process in ProcessTracker (exact path or inherited ancestor).
-        let Some(proc_info) = self.tracker.lookup(conn.pid) else {
-            return Decision::Direct;
-        };
-        let Some(app_id) = proc_info.matched_app else {
-            return Decision::Direct;
+        // Explicit per-app rules take precedence (including explicit Direct); unmatched processes follow `default_target`.
+        let matched = self
+            .tracker
+            .lookup(conn.pid)
+            .and_then(|proc_info| proc_info.matched_app.map(|id| (id, proc_info.exe_path)));
+
+        let (target, app_id, subject_exe) = match matched {
+            Some((id, exe)) => {
+                let t = rules
+                    .app_targets
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(rules.default_target);
+                (t, Some(id), Some(exe))
+            }
+            None => (rules.default_target, None, None),
         };
 
-        // 5 & 6. Apply target.
-        let Some(&target) = rules.app_targets.get(&app_id) else {
-            return Decision::Direct;
-        };
-
+        // 5 & 6. Apply resolved target.
         match target {
             Target::Direct => Decision::Direct,
             Target::Block => Decision::Block,
@@ -151,10 +173,19 @@ impl Decider for RuleEngine {
                 if rules.proxy_ids.contains(&proxy_id) {
                     Decision::Proxy { proxy_id, app_id }
                 } else if rules.fail_closed {
-                    self.events.emit(Event::Warning(format!(
-                        "App `{}` references missing proxy {proxy_id}; blocking (fail-closed).",
-                        proc_info.exe_path
-                    )));
+                    match subject_exe {
+                        Some(exe) => {
+                            self.events.emit(Event::Warning(format!(
+                                "App `{exe}` references missing proxy {proxy_id}; blocking (fail-closed)."
+                            )));
+                        }
+                        None if !self.warned_missing_default.swap(true, Ordering::AcqRel) => {
+                            self.events.emit(Event::Warning(format!(
+                                "Default rule references missing proxy {proxy_id}; blocking unmatched processes (fail-closed)."
+                            )));
+                        }
+                        None => {}
+                    }
                     Decision::Block
                 } else {
                     Decision::Direct
@@ -274,7 +305,7 @@ mod tests {
             engine.decide(&mk_conn(100, "1.1.1.1:443")),
             Decision::Proxy {
                 proxy_id: p1,
-                app_id: app_a
+                app_id: Some(app_a)
             }
         );
 
@@ -283,7 +314,7 @@ mod tests {
             engine.decide(&mk_conn(101, "1.1.1.1:443")),
             Decision::Proxy {
                 proxy_id: p1,
-                app_id: app_a
+                app_id: Some(app_a)
             }
         );
 
@@ -322,7 +353,7 @@ mod tests {
             engine.decide(&mk_conn(100, "1.1.1.1:443")),
             Decision::Proxy {
                 proxy_id: p2,
-                app_id: app_a
+                app_id: Some(app_a)
             }
         );
 
@@ -330,5 +361,154 @@ mod tests {
         cfg.proxies.retain(|p| p.id != p2);
         engine.apply_config(&cfg).unwrap();
         assert_eq!(engine.decide(&mk_conn(100, "1.1.1.1:443")), Decision::Block);
+    }
+
+    #[test]
+    fn default_target_applies_to_unmatched_and_respects_overrides_and_loop_guard() {
+        let p_default = Uuid::new_v4();
+        let p_override = Uuid::new_v4();
+        let app_direct = Uuid::new_v4();
+        let app_proxy2 = Uuid::new_v4();
+        let app_block = Uuid::new_v4();
+
+        let mut cfg = Config::default();
+        cfg.proxies.push(Proxy {
+            id: p_default,
+            name: "default-proxy".into(),
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 10808,
+            username: None,
+            credential_key: None,
+        });
+        cfg.proxies.push(Proxy {
+            id: p_override,
+            name: "override-proxy".into(),
+            kind: ProxyKind::Http,
+            host: "10.0.0.2".into(),
+            port: 8080,
+            username: None,
+            credential_key: None,
+        });
+        cfg.settings.default_target = Target::Proxy(p_default);
+
+        cfg.apps.push(AppEntry {
+            id: app_direct,
+            exe_path: r"C:\Apps\Chrome.exe".into(),
+            display_name: "Chrome".into(),
+            include_children: true,
+            target: Target::Direct,
+            canvas: None,
+        });
+        cfg.apps.push(AppEntry {
+            id: app_proxy2,
+            exe_path: r"C:\Apps\Telegram.exe".into(),
+            display_name: "Telegram".into(),
+            include_children: false,
+            target: Target::Proxy(p_override),
+            canvas: None,
+        });
+        cfg.apps.push(AppEntry {
+            id: app_block,
+            exe_path: r"C:\Apps\Telemetry.exe".into(),
+            display_name: "Telemetry".into(),
+            include_children: false,
+            target: Target::Block,
+            canvas: None,
+        });
+
+        let tracker = Arc::new(ProcessTracker::new());
+        let events = EventSink::new(32);
+        let mut rx = events.subscribe();
+
+        let engine = RuleEngine::new(999, &cfg, Arc::clone(&tracker), events).unwrap();
+
+        tracker.on_process_start(100, 10, None, r"C:\Apps\Chrome.exe");
+        tracker.on_process_start(101, 20, Some(100), r"C:\Apps\ChromeChild.exe");
+        tracker.on_process_start(200, 30, None, r"C:\Apps\Telegram.exe");
+        tracker.on_process_start(300, 40, None, r"C:\Apps\Telemetry.exe");
+        tracker.on_process_start(400, 50, None, r"C:\Apps\Curl.exe");
+        tracker.on_process_start(500, 60, None, r"C:\Apps\xray.exe");
+
+        // Unmatched process & unknown PID follow default Proxy without an app_id
+        assert_eq!(
+            engine.decide(&mk_conn(400, "1.1.1.1:443")),
+            Decision::Proxy {
+                proxy_id: p_default,
+                app_id: None
+            }
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(777, "1.1.1.1:443")),
+            Decision::Proxy {
+                proxy_id: p_default,
+                app_id: None
+            }
+        );
+
+        // Explicit Direct rule (+ inherited child) overrides global default Proxy
+        assert_eq!(
+            engine.decide(&mk_conn(100, "1.1.1.1:443")),
+            Decision::Direct
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(101, "1.1.1.1:443")),
+            Decision::Direct
+        );
+
+        // Explicit Proxy and Block overrides take precedence over global default Proxy
+        assert_eq!(
+            engine.decide(&mk_conn(200, "1.1.1.1:443")),
+            Decision::Proxy {
+                proxy_id: p_override,
+                app_id: Some(app_proxy2)
+            }
+        );
+        assert_eq!(engine.decide(&mk_conn(300, "1.1.1.1:443")), Decision::Block);
+
+        // Mandatory bypasses still stay Direct even under default Proxy
+        assert_eq!(
+            engine.decide(&mk_conn(999, "1.1.1.1:443")),
+            Decision::Direct
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(400, "192.168.1.1:80")),
+            Decision::Direct
+        );
+
+        // Local proxy listener PID is kept Direct silently (no warning banner spam)
+        engine.set_local_proxy_pids([500].into_iter().collect());
+        assert_eq!(
+            engine.decide(&mk_conn(500, "1.1.1.1:443")),
+            Decision::Direct
+        );
+        assert!(rx.try_recv().is_err());
+
+        // Hot-reload default_target -> Block (strict allow-list mode)
+        cfg.settings.default_target = Target::Block;
+        engine.apply_config(&cfg).unwrap();
+        assert_eq!(engine.decide(&mk_conn(400, "1.1.1.1:443")), Decision::Block);
+        assert_eq!(
+            engine.decide(&mk_conn(100, "1.1.1.1:443")),
+            Decision::Direct
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(200, "1.1.1.1:443")),
+            Decision::Proxy {
+                proxy_id: p_override,
+                app_id: Some(app_proxy2)
+            }
+        );
+
+        // Missing default proxy + fail_closed -> Block with a single warning per apply_config
+        cfg.settings.default_target = Target::Proxy(Uuid::new_v4());
+        engine.apply_config(&cfg).unwrap();
+        assert_eq!(engine.decide(&mk_conn(400, "1.1.1.1:443")), Decision::Block);
+        assert_eq!(engine.decide(&mk_conn(400, "8.8.8.8:443")), Decision::Block);
+        let warn_ev = rx.try_recv().unwrap();
+        assert!(
+            matches!(warn_ev, Event::Warning(msg) if msg.contains("Default rule references missing proxy"))
+        );
+        assert!(rx.try_recv().is_err());
     }
 }

@@ -25,6 +25,7 @@ import {
   Ban,
   GitFork,
   Globe,
+  Layers,
   LayoutGrid,
   Loader2,
   Pencil,
@@ -39,6 +40,7 @@ import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
 import type { AppEntry, Proxy, ProxyHealth, Target } from '../types';
 import { ProxyHealthBadge } from './ProxyHealthBadge';
 
+const DEFAULT_RULE_NODE_ID = 'default:rule';
 const TARGET_DIRECT_NODE_ID = 'target:direct';
 const TARGET_BLOCK_NODE_ID = 'target:block';
 
@@ -65,6 +67,38 @@ function nodeIdToTarget(nodeId: string): Target | null {
   return null;
 }
 
+function buildRouteEdge(opts: {
+  id: string;
+  source: string;
+  target: Target;
+  running: boolean;
+  recentlyActive: boolean;
+}): Edge {
+  const { id, source, target, running, recentlyActive } = opts;
+  const isDirect = target.type === 'direct';
+  const isBlock = target.type === 'block';
+  const isProxy = target.type === 'proxy';
+  const stroke = isDirect ? '#64748b' : isBlock ? '#e11d48' : '#2563eb';
+  return {
+    id,
+    source,
+    target: targetToNodeId(target),
+    type: 'default',
+    deletable: !isDirect,
+    animated: running && (isProxy || recentlyActive),
+    style: {
+      stroke,
+      strokeWidth: recentlyActive ? 3 : 2.25,
+    },
+    markerEnd: {
+      type: MarkerType.ArrowClosed,
+      color: stroke,
+      width: 18,
+      height: 18,
+    },
+  };
+}
+
 interface AppNodeData extends Record<string, unknown> {
   app: AppEntry;
   icon: string | null | undefined;
@@ -80,22 +114,29 @@ interface ProxyNodeData extends Record<string, unknown> {
   health?: ProxyHealth;
   testing: boolean;
   connectedCount: number;
+  isDefault: boolean;
   uiDir: 'rtl' | 'ltr';
   onTest: (id: string) => void;
   onEdit: (proxy: Proxy) => void;
   onDelete: (proxy: Proxy) => void;
 }
 
+interface DefaultRuleNodeData extends Record<string, unknown> {
+  uiDir: 'rtl' | 'ltr';
+}
+
 interface SpecialNodeData extends Record<string, unknown> {
   kind: 'direct' | 'block';
   connectedCount: number;
+  isDefault: boolean;
   uiDir: 'rtl' | 'ltr';
 }
 
 type AppFlowNode = Node<AppNodeData, 'appNode'>;
+type DefaultRuleFlowNode = Node<DefaultRuleNodeData, 'defaultRuleNode'>;
 type ProxyFlowNode = Node<ProxyNodeData, 'proxyNode'>;
 type SpecialFlowNode = Node<SpecialNodeData, 'specialNode'>;
-type RouteNode = AppFlowNode | ProxyFlowNode | SpecialFlowNode;
+type RouteNode = AppFlowNode | DefaultRuleFlowNode | ProxyFlowNode | SpecialFlowNode;
 
 function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
   const { t } = useTranslation();
@@ -187,9 +228,45 @@ function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
   );
 }
 
+function DefaultRuleNodeCard({ data }: NodeProps<DefaultRuleFlowNode>) {
+  const { t } = useTranslation();
+
+  return (
+    <div
+      dir={data.uiDir}
+      className="relative w-[256px] rounded-2xl border-2 border-dashed border-indigo-300/90 bg-gradient-to-br from-indigo-50/80 to-white px-3.5 py-3 shadow-sm dark:border-indigo-700/80 dark:from-indigo-950/35 dark:to-slate-900"
+    >
+      <div className="flex items-start gap-2.5">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 ring-1 ring-indigo-200/80 dark:bg-indigo-950 dark:text-indigo-300 dark:ring-indigo-800">
+          <Layers className="h-4.5 w-4.5" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {t('canvas.defaultRuleTitle')}
+            </span>
+            <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+              {t('canvas.defaultBadge')}
+            </span>
+          </div>
+          <div className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+            {t('canvas.defaultRuleSubtitle')}
+          </div>
+        </div>
+      </div>
+
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!h-3.5 !w-3.5 !border-2 !border-white !bg-indigo-600 dark:!border-slate-900"
+      />
+    </div>
+  );
+}
+
 function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
   const { t } = useTranslation();
-  const { proxy, health, testing, connectedCount, uiDir, onTest, onEdit, onDelete } = data;
+  const { proxy, health, testing, connectedCount, isDefault, uiDir, onTest, onEdit, onDelete } = data;
 
   return (
     <div
@@ -212,6 +289,11 @@ function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
               <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {proxy.name}
               </span>
+              {isDefault && (
+                <span className="shrink-0 rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                  {t('canvas.defaultBadge')}
+                </span>
+              )}
               {connectedCount > 0 && (
                 <span className="rounded-full bg-indigo-100 px-1.5 py-0.2 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
                   {connectedCount}
@@ -314,11 +396,24 @@ function SpecialNodeCard({ data }: NodeProps<SpecialFlowNode>) {
             </div>
           </div>
         </div>
-        {data.connectedCount > 0 && (
-          <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700">
-            {data.connectedCount}
-          </span>
-        )}
+        <div className="flex items-center gap-1.5">
+          {data.isDefault && (
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                isBlock
+                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                  : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
+              }`}
+            >
+              {t('canvas.defaultBadge')}
+            </span>
+          )}
+          {data.connectedCount > 0 && (
+            <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700">
+              {data.connectedCount}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -326,6 +421,7 @@ function SpecialNodeCard({ data }: NodeProps<SpecialFlowNode>) {
 
 const NODE_TYPES: NodeTypes = {
   appNode: AppNodeCard,
+  defaultRuleNode: DefaultRuleNodeCard,
   proxyNode: ProxyNodeCard,
   specialNode: SpecialNodeCard,
 };
@@ -355,9 +451,11 @@ function CanvasInner({
   const testingAllProxies = useAppStore((s) => s.testingAllProxies);
   const loopGuardExes = useAppStore((s) => s.loopGuardExes);
   const activeAppTimestamps = useAppStore((s) => s.activeAppTimestamps);
+  const defaultActiveTimestamp = useAppStore((s) => s.defaultActiveTimestamp);
   const highlightedAppId = useAppStore((s) => s.highlightedAppId);
   const highlightApp = useAppStore((s) => s.highlightApp);
   const setAppTarget = useAppStore((s) => s.setAppTarget);
+  const setDefaultTarget = useAppStore((s) => s.setDefaultTarget);
   const setAppChildren = useAppStore((s) => s.setAppChildren);
   const setAppPositions = useAppStore((s) => s.setAppPositions);
   const removeApp = useAppStore((s) => s.removeApp);
@@ -409,10 +507,28 @@ function CanvasInner({
       counts[tid] = (counts[tid] ?? 0) + 1;
     }
 
-    const nextNodes: RouteNode[] = [];
+    const defaultTarget = config.settings.default_target;
+    const defaultTargetNodeId = targetToNodeId(defaultTarget);
+    const minAppY = config.apps.reduce(
+      (min, app) => Math.min(min, app.canvas ? app.canvas[1] : 176),
+      Infinity,
+    );
+    const defaultY = Number.isFinite(minAppY) ? Math.min(40, minAppY - 128) : 40;
+
+    const nextNodes: RouteNode[] = [
+      {
+        id: DEFAULT_RULE_NODE_ID,
+        type: 'defaultRuleNode',
+        position: { x: 40, y: defaultY },
+        draggable: false,
+        data: {
+          uiDir,
+        },
+      },
+    ];
 
     filteredApps.forEach((app, idx) => {
-      const pos = app.canvas ? { x: app.canvas[0], y: app.canvas[1] } : { x: 40, y: 40 + idx * 116 };
+      const pos = app.canvas ? { x: app.canvas[0], y: app.canvas[1] } : { x: 40, y: 176 + idx * 116 };
       const key = getNormalizedExeKey(app.exe_path);
       nextNodes.push({
         id: appNodeId(app.id),
@@ -444,6 +560,7 @@ function CanvasInner({
           health: proxyHealth[proxy.id],
           testing: Boolean(testingProxyIds[proxy.id]),
           connectedCount: counts[pid] ?? 0,
+          isDefault: defaultTargetNodeId === pid,
           uiDir,
           onTest: handleTestProxy,
           onEdit: onEditProxy,
@@ -465,6 +582,7 @@ function CanvasInner({
       data: {
         kind: 'direct',
         connectedCount: counts[TARGET_DIRECT_NODE_ID] ?? 0,
+        isDefault: defaultTargetNodeId === TARGET_DIRECT_NODE_ID,
         uiDir,
       },
     });
@@ -478,6 +596,7 @@ function CanvasInner({
       data: {
         kind: 'block',
         connectedCount: counts[TARGET_BLOCK_NODE_ID] ?? 0,
+        isDefault: defaultTargetNodeId === TARGET_BLOCK_NODE_ID,
         uiDir,
       },
     });
@@ -487,33 +606,31 @@ function CanvasInner({
     const proxySet = new Set(config.proxies.map((p) => p.id));
 
     const nextEdges: Edge[] = [];
+    if (defaultTarget.type !== 'proxy' || proxySet.has(defaultTarget.proxy_id)) {
+      nextEdges.push(
+        buildRouteEdge({
+          id: `edge:default:${defaultTargetNodeId}`,
+          source: DEFAULT_RULE_NODE_ID,
+          target: defaultTarget,
+          running,
+          recentlyActive: now - defaultActiveTimestamp < 5000,
+        }),
+      );
+    }
+
     for (const app of filteredApps) {
       if (app.target.type === 'proxy' && !proxySet.has(app.target.proxy_id)) continue;
 
-      const isDirect = app.target.type === 'direct';
-      const isBlock = app.target.type === 'block';
-      const isProxy = app.target.type === 'proxy';
-      const recentlyActive = now - (activeAppTimestamps[app.id] ?? 0) < 5000;
-      const stroke = isDirect ? '#64748b' : isBlock ? '#e11d48' : '#2563eb';
       const targetId = targetToNodeId(app.target);
-      nextEdges.push({
-        id: `edge:${app.id}:${targetId}`,
-        source: appNodeId(app.id),
-        target: targetId,
-        type: 'default',
-        deletable: !isDirect,
-        animated: running && (isProxy || recentlyActive),
-        style: {
-          stroke,
-          strokeWidth: recentlyActive ? 3 : 2.25,
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: stroke,
-          width: 18,
-          height: 18,
-        },
-      });
+      nextEdges.push(
+        buildRouteEdge({
+          id: `edge:${app.id}:${targetId}`,
+          source: appNodeId(app.id),
+          target: app.target,
+          running,
+          recentlyActive: now - (activeAppTimestamps[app.id] ?? 0) < 5000,
+        }),
+      );
     }
 
     setNodes(nextNodes);
@@ -533,6 +650,7 @@ function CanvasInner({
     testingProxyIds,
     loopGuardExes,
     activeAppTimestamps,
+    defaultActiveTimestamp,
     highlightedAppId,
     status.state,
     uiDir,
@@ -575,27 +693,35 @@ function CanvasInner({
   const handleConnect = useCallback(
     (conn: Connection) => {
       if (!conn.source || !conn.target) return;
-      if (!conn.source.startsWith('app:')) return;
-      const appId = conn.source.slice('app:'.length);
       const target = nodeIdToTarget(conn.target);
       if (!target) return;
+      if (conn.source === DEFAULT_RULE_NODE_ID) {
+        void setDefaultTarget(target);
+        return;
+      }
+      if (!conn.source.startsWith('app:')) return;
+      const appId = conn.source.slice('app:'.length);
       // Connecting replaces the previous outgoing edge automatically.
       void setAppTarget(appId, target);
     },
-    [setAppTarget],
+    [setAppTarget, setDefaultTarget],
   );
 
   const handleEdgesDelete = useCallback(
     (deleted: Edge[]) => {
       for (const edge of deleted) {
         if (edge.target === TARGET_DIRECT_NODE_ID) continue;
+        if (edge.source === DEFAULT_RULE_NODE_ID) {
+          void setDefaultTarget({ type: 'direct' });
+          continue;
+        }
         if (edge.source.startsWith('app:')) {
           const appId = edge.source.slice('app:'.length);
           void setAppTarget(appId, { type: 'direct' });
         }
       }
     },
-    [setAppTarget],
+    [setAppTarget, setDefaultTarget],
   );
 
   const handleNodeDragStop = useCallback<OnNodeDrag<RouteNode>>(
@@ -625,7 +751,7 @@ function CanvasInner({
     const updates = sorted.map((app, idx) => ({
       app_id: app.id,
       x: 40,
-      y: 40 + idx * 116,
+      y: 176 + idx * 116,
     }));
     void setAppPositions(updates).then(() => {
       window.setTimeout(() => {
@@ -634,7 +760,10 @@ function CanvasInner({
     });
   }, [config, setAppPositions, fitView]);
 
-  const isEmpty = (config?.apps.length ?? 0) === 0 && (config?.proxies.length ?? 0) === 0;
+  const isEmpty =
+    (config?.apps.length ?? 0) === 0 &&
+    (config?.proxies.length ?? 0) === 0 &&
+    (config?.settings.default_target.type ?? 'direct') === 'direct';
 
   return (
     <div className="relative flex flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">

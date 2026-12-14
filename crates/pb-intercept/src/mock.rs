@@ -315,4 +315,74 @@ mod tests {
         assert_eq!(engine.status(), EngineStatus::Stopped);
         assert!(!mock.is_active());
     }
+
+    #[tokio::test]
+    async fn default_proxy_routes_unmatched_processes_and_respects_direct_exception() {
+        let echo = start_echo_server().await;
+        let mock_socks = start_mock_socks5("127.0.0.1:0", None, Some(echo))
+            .await
+            .unwrap();
+
+        let p_default = Uuid::new_v4();
+        let mut cfg = Config::default();
+        cfg.proxies.push(Proxy {
+            id: p_default,
+            name: "global-default".into(),
+            kind: ProxyKind::Socks5,
+            host: mock_socks.addr.ip().to_string(),
+            port: mock_socks.addr.port(),
+            username: None,
+            credential_key: None,
+        });
+        cfg.settings.default_target = Target::Proxy(p_default);
+        cfg.apps.push(AppEntry {
+            id: Uuid::new_v4(),
+            exe_path: r"C:\Apps\DirectOnly.exe".into(),
+            display_name: "DirectOnly".into(),
+            include_children: true,
+            target: Target::Direct,
+            canvas: None,
+        });
+
+        let mock = Arc::new(MockInterceptor::new());
+        let creds = Arc::new(InMemoryCredentials::default());
+        let engine = Engine::new(cfg, Arc::clone(&mock) as Arc<dyn Interceptor>, creds).unwrap();
+
+        engine
+            .process_tracker()
+            .on_process_start(100, 1, None, r"C:\Apps\DirectOnly.exe");
+        engine
+            .process_tracker()
+            .on_process_start(200, 2, None, r"C:\Apps\AnyOther.exe");
+
+        engine.start().await.unwrap();
+
+        // Explicit Direct exception stays Direct even when default is Proxy
+        let direct = mock
+            .connect(100, "DirectOnly.exe", "93.184.216.34:443".parse().unwrap())
+            .await
+            .unwrap();
+        assert!(matches!(direct, MockConnOutcome::Direct));
+
+        // Any unmatched process automatically flows through the default proxy relay
+        let outcome = mock
+            .connect(200, "AnyOther.exe", "93.184.216.34:80".parse().unwrap())
+            .await
+            .unwrap();
+        let MockConnOutcome::Proxied(mut s) = outcome else {
+            panic!("expected Proxied via default rule");
+        };
+        let req = b"GET /default HTTP/1.1\r\nHost: default.example.com\r\n\r\n";
+        s.write_all(req).await.unwrap();
+        s.shutdown().await.unwrap();
+        let mut echoed = Vec::new();
+        s.read_to_end(&mut echoed).await.unwrap();
+        assert_eq!(echoed, req);
+
+        let recorded = mock_socks.recorded();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].target, "default.example.com");
+
+        engine.stop().await.unwrap();
+    }
 }

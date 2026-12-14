@@ -53,7 +53,7 @@ pub struct FlowEntry {
     /// Actual peer IP seen by the relay on `accept()` (normally `dst_ip`; `127.0.0.1` for `MockInterceptor`).
     pub relay_peer_ip: IpAddr,
     pub pid: u32,
-    pub app_id: Uuid,
+    pub app_id: Option<Uuid>,
     pub proxy_id: Uuid,
     pub exe: String,
     state: AtomicU8,
@@ -124,7 +124,7 @@ pub struct FlowInsert {
     /// Override peer IP seen by the relay (used only by `MockInterceptor` over loopback).
     pub relay_peer_ip_override: Option<IpAddr>,
     pub pid: u32,
-    pub app_id: Uuid,
+    pub app_id: Option<Uuid>,
     pub proxy_id: Uuid,
     pub exe: String,
 }
@@ -321,7 +321,7 @@ mod tests {
             dst_port: 443,
             relay_peer_ip_override: None,
             pid: 100,
-            app_id,
+            app_id: Some(app_id),
             proxy_id,
             exe: "app.exe".into(),
         });
@@ -335,7 +335,7 @@ mod tests {
             dst_port: 443,
             relay_peer_ip_override: None,
             pid: 101,
-            app_id,
+            app_id: Some(app_id),
             proxy_id,
             exe: "app6.exe".into(),
         });
@@ -362,7 +362,7 @@ mod tests {
                 dst_port: 80,
                 relay_peer_ip_override: None,
                 pid: 200 + u32::from(i),
-                app_id,
+                app_id: None,
                 proxy_id,
                 exe: "bulk.exe".into(),
             });

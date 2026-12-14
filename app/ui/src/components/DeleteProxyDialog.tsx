@@ -22,6 +22,16 @@ export function DeleteProxyDialog({ proxy, onClose }: DeleteProxyDialogProps) {
   const connectedCount = (config?.apps ?? []).filter(
     (a) => a.target.type === 'proxy' && a.target.proxy_id === proxy.id,
   ).length;
+  const usedAsDefault =
+    config?.settings.default_target.type === 'proxy' &&
+    config.settings.default_target.proxy_id === proxy.id;
+  const hasAffected = connectedCount > 0 || usedAsDefault;
+
+  const descriptionText = usedAsDefault
+    ? connectedCount > 0
+      ? t('deleteProxy.descriptionWithDefault', { count: connectedCount })
+      : t('deleteProxy.descriptionDefaultOnly')
+    : t('deleteProxy.description', { count: connectedCount });
 
   const handleConfirm = async () => {
     setBusy(true);
@@ -59,9 +69,9 @@ export function DeleteProxyDialog({ proxy, onClose }: DeleteProxyDialogProps) {
         </>
       }
     >
-      {connectedCount > 0 ? (
+      {hasAffected ? (
         <div className="space-y-3 text-xs text-slate-600 dark:text-slate-300">
-          <p>{t('deleteProxy.description', { count: connectedCount })}</p>
+          <p>{descriptionText}</p>
           <div className="space-y-2">
             <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 p-3 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800/60">
               <input

@@ -57,16 +57,22 @@
     "emptyStep2": "2. Add a SOCKS5 or HTTP proxy on the right",
     "emptyStep3": "3. Draw a line between them and press Start",
     "noProxiesYet": "No proxies configured yet",
-    "activeFlows": "{{count}} active flows"
+    "activeFlows": "{{count}} active flows",
+    "defaultBadge": "Default",
+    "defaultRuleTitle": "All other processes",
+    "defaultRuleSubtitle": "Fallback when an app has no rule",
+    "defaultSummaryPrefix": "Default:"
   },
   "list": {
     "colApp": "Application",
     "colTarget": "Destination",
     "colChildren": "Child processes",
     "colActions": "Actions",
-    "empty": "No applications added yet. Click \"Add apps\" to get started.",
+    "empty": "No per-app exception rules added yet. Click \"Add apps\" to override individual apps.",
     "targetDirect": "Direct (no proxy)",
-    "targetBlock": "Block (reject)"
+    "targetBlock": "Block (reject)",
+    "defaultRuleTitle": "Default mode (all other processes)",
+    "defaultRuleDesc": "Applied to every running process unless you add a separate exception rule for it below."
   },
   "connections": {
     "title": "Connections",
@@ -135,6 +141,8 @@
   "deleteProxy": {
     "title": "Delete proxy \"{{name}}\"?",
     "description": "{{count}} connected app(s) currently route through this proxy. Choose what should happen to them:",
+    "descriptionDefaultOnly": "This proxy is currently selected as your Default mode for all other processes. Choose what should replace it:",
+    "descriptionWithDefault": "This proxy is used as your Default mode and by {{count}} connected app(s). Choose what should happen to them:",
     "simpleDescription": "Are you sure you want to delete \"{{name}}\"?",
     "removeEdges": "Disconnect apps (route Direct — default)",
     "blockApps": "Block those apps (fail closed)"
@@ -147,6 +155,8 @@
     "title": "Settings",
     "general": "General",
     "routing": "Routing & Protection",
+    "defaultTarget": "Default mode (all other processes)",
+    "defaultTargetHint": "Processes without a separate per-app rule follow this route automatically.",
     "backupAndLogs": "Backup & Logs",
     "language": "Language",
     "languageSystem": "System default",

@@ -1,27 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, AppWindow, Loader2, Plus, Search, Trash2, Zap } from 'lucide-react';
+import { AlertTriangle, AppWindow, Layers, Loader2, Plus, Search, Trash2, Zap } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
-import type { Proxy, Target } from '../types';
+import type { Proxy } from '../types';
 import { ProxyHealthBadge } from './ProxyHealthBadge';
+import { TargetSelect } from './TargetSelect';
 
 interface ListViewProps {
   onOpenAddApps: () => void;
   onOpenAddProxy: () => void;
   onEditProxy: (proxy: Proxy) => void;
   onDeleteProxy: (proxy: Proxy) => void;
-}
-
-function targetToSelectValue(target: Target): string {
-  if (target.type === 'direct') return 'direct';
-  if (target.type === 'block') return 'block';
-  return `proxy:${target.proxy_id}`;
-}
-
-function selectValueToTarget(val: string): Target {
-  if (val === 'direct') return { type: 'direct' };
-  if (val === 'block') return { type: 'block' };
-  return { type: 'proxy', proxy_id: val.slice('proxy:'.length) };
 }
 
 export function ListView({
@@ -40,6 +29,7 @@ export function ListView({
   const highlightedAppId = useAppStore((s) => s.highlightedAppId);
   const highlightApp = useAppStore((s) => s.highlightApp);
   const setAppTarget = useAppStore((s) => s.setAppTarget);
+  const setDefaultTarget = useAppStore((s) => s.setDefaultTarget);
   const setAppChildren = useAppStore((s) => s.setAppChildren);
   const removeApp = useAppStore((s) => s.removeApp);
   const testProxy = useAppStore((s) => s.testProxy);
@@ -77,6 +67,7 @@ export function ListView({
   }, [highlightedAppId, config, filteredApps]);
 
   const proxies = config?.proxies ?? [];
+  const defaultTarget = config?.settings.default_target ?? { type: 'direct' as const };
 
   return (
     <div
@@ -137,6 +128,37 @@ export function ListView({
       {/* Main scrollable content */}
       <div className="flex-1 overflow-y-auto p-4">
         <div className="mx-auto max-w-5xl space-y-6">
+          {/* Global default fallback rule */}
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-200/90 bg-gradient-to-r from-indigo-50/70 via-white to-white px-4 py-3.5 shadow-sm dark:border-indigo-900/70 dark:from-indigo-950/35 dark:via-slate-900 dark:to-slate-900">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 ring-1 ring-indigo-200/80 dark:bg-indigo-950 dark:text-indigo-300 dark:ring-indigo-800">
+                <Layers className="h-4.5 w-4.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {t('list.defaultRuleTitle')}
+                  </span>
+                  <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                    {t('canvas.defaultBadge')}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {t('list.defaultRuleDesc')}
+                </p>
+              </div>
+            </div>
+
+            <TargetSelect
+              ariaLabel={t('list.defaultRuleTitle')}
+              value={defaultTarget}
+              proxies={proxies}
+              proxyHealth={proxyHealth}
+              onChange={(target) => void setDefaultTarget(target)}
+              className="w-60 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 outline-none focus:border-indigo-500 dark:border-indigo-800 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+
           {/* Rules table */}
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
             {filteredApps.length === 0 ? (
@@ -209,34 +231,14 @@ export function ListView({
                           </div>
                         </td>
                         <td className="px-4 py-3">
-                          <select
-                            aria-label={`${app.display_name} ${t('list.colTarget')}`}
-                            value={targetToSelectValue(app.target)}
-                            onChange={(e) =>
-                              void setAppTarget(app.id, selectValueToTarget(e.target.value))
-                            }
+                          <TargetSelect
+                            ariaLabel={`${app.display_name} ${t('list.colTarget')}`}
+                            value={app.target}
+                            proxies={proxies}
+                            proxyHealth={proxyHealth}
+                            onChange={(target) => void setAppTarget(app.id, target)}
                             className="w-56 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                          >
-                            <option value="direct">{t('list.targetDirect')}</option>
-                            <option value="block">{t('list.targetBlock')}</option>
-                            {proxies.map((p) => {
-                              const h = proxyHealth[p.id];
-                              const suffix =
-                                h?.ok && h.latency_ms !== null
-                                  ? h.state === 'slow'
-                                    ? ` (${h.latency_ms}ms · ${t('health.slow')})`
-                                    : ` (${h.latency_ms}ms)`
-                                  : h && !h.ok && h.state === 'down'
-                                    ? ` (${t('health.down')})`
-                                    : '';
-                              return (
-                                <option key={p.id} value={`proxy:${p.id}`}>
-                                  {p.name} — {p.kind.toUpperCase()} {p.host}:{p.port}
-                                  {suffix}
-                                </option>
-                              );
-                            })}
-                          </select>
+                          />
                         </td>
                         <td className="px-4 py-3">
                           <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
@@ -286,8 +288,15 @@ export function ListView({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                            {proxy.name}
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                              {proxy.name}
+                            </span>
+                            {defaultTarget.type === 'proxy' && defaultTarget.proxy_id === proxy.id && (
+                              <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                                {t('canvas.defaultBadge')}
+                              </span>
+                            )}
                           </div>
                           <div dir="ltr" className="truncate font-mono text-[11px] text-slate-500">
                             {proxy.kind.toUpperCase()} · {proxy.host}:{proxy.port}

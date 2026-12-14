@@ -151,6 +151,7 @@ fn main() {
             commands::add_apps,
             commands::remove_app,
             commands::set_app_target,
+            commands::set_default_target,
             commands::set_app_children,
             commands::set_app_positions,
             commands::engine_start,

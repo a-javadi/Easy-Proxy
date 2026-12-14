@@ -10,8 +10,15 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/useAppStore';
-import { isCommandError, type Config, type DomainMode, type Ipv6Policy } from '../types';
+import {
+  isCommandError,
+  type Config,
+  type DomainMode,
+  type Ipv6Policy,
+  type Target,
+} from '../types';
 import { Modal } from './Modal';
+import { TargetSelect } from './TargetSelect';
 
 interface SettingsDialogProps {
   open: boolean;
@@ -28,6 +35,7 @@ type FeedbackNotice = {
 export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
+  const proxyHealth = useAppStore((s) => s.proxyHealth);
   const configPath = useAppStore((s) => s.configPath);
   const logsDir = useAppStore((s) => s.logsDir);
   const elevated = useAppStore((s) => s.elevated);
@@ -43,6 +51,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const [startOnLaunch, setStartOnLaunch] = useState(false);
   const [minimizeToTray, setMinimizeToTray] = useState(true);
   const [healthCheckInterval, setHealthCheckInterval] = useState(60);
+  const [defaultTarget, setDefaultTarget] = useState<Target>({ type: 'direct' });
   const [proxyLan, setProxyLan] = useState(false);
   const [blockQuic, setBlockQuic] = useState(true);
   const [failClosed, setFailClosed] = useState(true);
@@ -66,6 +75,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     setStartOnLaunch(s.start_engine_on_launch);
     setMinimizeToTray(s.minimize_to_tray ?? true);
     setHealthCheckInterval(s.health_check_interval_secs ?? 60);
+    setDefaultTarget(s.default_target ?? { type: 'direct' });
     setProxyLan(s.proxy_lan);
     setBlockQuic(s.block_quic_for_proxied);
     setFailClosed(s.fail_closed);
@@ -165,6 +175,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
         start_engine_on_launch: startOnLaunch,
         minimize_to_tray: minimizeToTray,
         health_check_interval_secs: healthCheckInterval,
+        default_target: defaultTarget,
         proxy_lan: proxyLan,
         block_quic_for_proxied: blockQuic,
         fail_closed: failClosed,
@@ -305,6 +316,23 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
           <h3 className="font-semibold text-slate-900 dark:text-slate-100">
             {t('settings.routing')}
           </h3>
+
+          <div>
+            <label className="mb-1 block text-slate-600 dark:text-slate-400">
+              {t('settings.defaultTarget')}
+            </label>
+            <TargetSelect
+              ariaLabel={t('settings.defaultTarget')}
+              value={defaultTarget}
+              proxies={config?.proxies ?? []}
+              proxyHealth={proxyHealth}
+              onChange={setDefaultTarget}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              {t('settings.defaultTargetHint')}
+            </p>
+          </div>
 
           <label className="flex cursor-pointer items-start gap-2.5 text-slate-700 dark:text-slate-300">
             <input

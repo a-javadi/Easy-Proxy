@@ -22,7 +22,10 @@ pub struct NewConn {
 pub enum Decision {
     Direct,
     Block,
-    Proxy { proxy_id: Uuid, app_id: Uuid },
+    Proxy {
+        proxy_id: Uuid,
+        app_id: Option<Uuid>,
+    },
 }
 
 /// Fast, synchronous, lock-free decision callback invoked by the interceptor.

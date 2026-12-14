@@ -129,6 +129,19 @@ export const api = {
     return invoke<Config>('set_app_target', { appId, target });
   },
 
+  async setDefaultTarget(target: Target): Promise<Config> {
+    if (!isTauriRuntime()) {
+      return {
+        ...DEFAULT_PREVIEW_CONFIG,
+        settings: {
+          ...DEFAULT_PREVIEW_CONFIG.settings,
+          default_target: target,
+        },
+      };
+    }
+    return invoke<Config>('set_default_target', { target });
+  },
+
   async setAppChildren(appId: string, includeChildren: boolean): Promise<Config> {
     return invoke<Config>('set_app_children', { appId, includeChildren });
   },

@@ -337,6 +337,27 @@ pub fn update_proxy(
     Ok(cfg)
 }
 
+fn apply_delete_proxy(c: &mut Config, id: Uuid, mode: DeleteProxyMode) -> Option<String> {
+    let mut removed_cred_key = None;
+    if let Some(pos) = c.proxies.iter().position(|p| p.id == id) {
+        let removed = c.proxies.remove(pos);
+        removed_cred_key = removed.credential_key;
+    }
+    let replacement = match mode {
+        DeleteProxyMode::RemoveEdges => Target::Direct,
+        DeleteProxyMode::BlockApps => Target::Block,
+    };
+    for app in &mut c.apps {
+        if app.target == Target::Proxy(id) {
+            app.target = replacement;
+        }
+    }
+    if c.settings.default_target == Target::Proxy(id) {
+        c.settings.default_target = replacement;
+    }
+    removed_cred_key
+}
+
 #[tauri::command]
 pub fn delete_proxy(
     state: State<'_, Arc<AppState>>,
@@ -345,19 +366,7 @@ pub fn delete_proxy(
 ) -> Result<Config, CommandError> {
     let mut removed_cred_key = None;
     let cfg = state.update_config(|c| {
-        if let Some(pos) = c.proxies.iter().position(|p| p.id == id) {
-            let removed = c.proxies.remove(pos);
-            removed_cred_key = removed.credential_key;
-        }
-        let replacement = match mode {
-            DeleteProxyMode::RemoveEdges => Target::Direct,
-            DeleteProxyMode::BlockApps => Target::Block,
-        };
-        for app in &mut c.apps {
-            if app.target == Target::Proxy(id) {
-                app.target = replacement;
-            }
-        }
+        removed_cred_key = apply_delete_proxy(c, id, mode);
         Ok(())
     })?;
 
@@ -477,7 +486,7 @@ pub fn add_apps(
                     display_name: display,
                     include_children: true,
                     target: Target::Direct,
-                    canvas: Some((40.0, 40.0 + idx * 108.0)),
+                    canvas: Some((40.0, 176.0 + idx * 116.0)),
                 });
             }
         }
@@ -513,6 +522,26 @@ pub fn set_app_target(
         app.target = target;
         Ok(())
     })?;
+    Ok(cfg)
+}
+
+fn apply_set_default_target(c: &mut Config, target: Target) -> anyhow::Result<()> {
+    if let Target::Proxy(pid) = target {
+        if !c.proxies.iter().any(|p| p.id == pid) {
+            anyhow::bail!("target proxy {pid} does not exist");
+        }
+    }
+    c.settings.default_target = target;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_default_target(
+    state: State<'_, Arc<AppState>>,
+    target: Target,
+) -> Result<Config, CommandError> {
+    let cfg = state.update_config(|c| apply_set_default_target(c, target))?;
+    info!(?target, "updated default target");
     Ok(cfg)
 }
 
@@ -871,5 +900,38 @@ mod tests {
         assert!(val["proxy_health"][proxy_id.to_string()].is_object());
         assert_eq!(val["config"]["settings"]["minimize_to_tray"], true);
         assert_eq!(val["config"]["settings"]["health_check_interval_secs"], 60);
+    }
+
+    #[test]
+    fn set_default_target_validates_and_delete_proxy_resets_default_target() {
+        let p1 = Uuid::new_v4();
+        let missing = Uuid::new_v4();
+        let mut cfg = Config::default();
+        cfg.proxies.push(Proxy {
+            id: p1,
+            name: "Local".into(),
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 10808,
+            username: None,
+            credential_key: Some("cred:p1".into()),
+        });
+        cfg.apps.push(AppEntry {
+            id: Uuid::new_v4(),
+            exe_path: r"C:\Apps\Chrome.exe".into(),
+            display_name: "Chrome".into(),
+            include_children: true,
+            target: Target::Proxy(p1),
+            canvas: None,
+        });
+
+        assert!(apply_set_default_target(&mut cfg, Target::Proxy(missing)).is_err());
+        apply_set_default_target(&mut cfg, Target::Proxy(p1)).unwrap();
+        assert_eq!(cfg.settings.default_target, Target::Proxy(p1));
+
+        let removed_key = apply_delete_proxy(&mut cfg, p1, DeleteProxyMode::RemoveEdges);
+        assert_eq!(removed_key.as_deref(), Some("cred:p1"));
+        assert_eq!(cfg.settings.default_target, Target::Direct);
+        assert_eq!(cfg.apps[0].target, Target::Direct);
     }
 }

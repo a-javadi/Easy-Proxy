@@ -3,6 +3,7 @@ import {
   AlertCircle,
   GitBranch,
   Globe,
+  Layers,
   List,
   Loader2,
   Moon,
@@ -37,6 +38,17 @@ export function TopBar({ onOpenSettings, onRequestStop }: TopBarProps) {
   const isError = status.state === 'error';
 
   const effectiveLang = resolveEffectiveLanguage(config?.settings.language ?? i18n.language);
+  const defaultTarget = config?.settings.default_target ?? { type: 'direct' as const };
+  const defaultProxy =
+    defaultTarget.type === 'proxy'
+      ? config?.proxies.find((p) => p.id === defaultTarget.proxy_id)
+      : undefined;
+  const defaultLabel =
+    defaultTarget.type === 'direct'
+      ? t('connections.viaDirect')
+      : defaultTarget.type === 'block'
+        ? t('connections.viaBlock')
+        : (defaultProxy?.name ?? t('connections.viaUnknownProxy'));
   const isDark =
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
 
@@ -97,6 +109,25 @@ export function TopBar({ onOpenSettings, onRequestStop }: TopBarProps) {
             </span>
           )}
         </div>
+
+        {/* Default fallback mode badge */}
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title={t('settings.defaultTargetHint')}
+          className={`hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition md:inline-flex ${
+            defaultTarget.type === 'proxy'
+              ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:ring-indigo-900 dark:hover:bg-indigo-900/60'
+              : defaultTarget.type === 'block'
+                ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:ring-rose-900 dark:hover:bg-rose-900/60'
+                : 'bg-slate-100 text-slate-600 ring-1 ring-slate-200 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-700 dark:hover:bg-slate-700'
+          }`}
+        >
+          <Layers className="h-3.5 w-3.5" />
+          <span className="max-w-[160px] truncate">
+            {t('canvas.defaultSummaryPrefix')} {defaultLabel}
+          </span>
+        </button>
       </div>
 
       {/* Center: Start / Stop + View Toggle */}
