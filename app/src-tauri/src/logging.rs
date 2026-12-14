@@ -1,7 +1,7 @@
-//! Rotating file logging (Section 14): `%APPDATA%\AppRoute\logs\approute.log.YYYY-MM-DD`
+//! Rotating file logging (Section 14): `%APPDATA%\Easy-Proxy\logs\easy-proxy.log.YYYY-MM-DD`
 //! via `tracing-appender` (daily rotation, non-blocking writer) plus a stderr layer.
 //!
-//! Passwords are never passed to `tracing` anywhere in AppRoute; this module only
+//! Passwords are never passed to `tracing` anywhere in Easy-Proxy; this module only
 //! configures sinks.
 
 use std::path::PathBuf;
@@ -13,15 +13,15 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, EnvFilter, Layer};
 
 /// Base name of the daily-rotated log file.
-pub const LOG_FILE_PREFIX: &str = "approute.log";
+pub const LOG_FILE_PREFIX: &str = "easy-proxy.log";
 
 /// Number of rotated daily log files kept on disk.
 const MAX_LOG_FILES: usize = 14;
 
 /// Resolves the logs directory: `ProjectDirs::config_dir()/logs`
-/// (`%APPDATA%\AppRoute\logs` on Windows). Falls back to `<exe dir>\logs`.
+/// (`%APPDATA%\Easy-Proxy\config\logs` on Windows). Falls back to `<exe dir>\logs`.
 pub fn resolve_logs_dir() -> PathBuf {
-    if let Some(dirs) = ProjectDirs::from("", "", "AppRoute") {
+    if let Some(dirs) = ProjectDirs::from("", "", "Easy-Proxy") {
         return dirs.config_dir().join("logs");
     }
     std::env::current_exe()
@@ -84,7 +84,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn logs_dir_is_under_approute_config_dir() {
+    fn logs_dir_is_under_config_dir() {
         let dir = resolve_logs_dir();
         assert!(dir.ends_with("logs"));
         if let Some(cfg_path) = pb_core::Config::default_path() {

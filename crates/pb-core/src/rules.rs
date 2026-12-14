@@ -96,7 +96,7 @@ impl RuleEngine {
 
 impl Decider for RuleEngine {
     fn decide(&self, conn: &NewConn) -> Decision {
-        // 1. Loop guard (mandatory): AppRoute's own PID is always Direct.
+        // 1. Loop guard (mandatory): Easy-Proxy's own PID is always Direct.
         if conn.pid == 0 || conn.pid == self.own_pid {
             return Decision::Direct;
         }

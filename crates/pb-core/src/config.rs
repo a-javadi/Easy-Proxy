@@ -221,9 +221,9 @@ fn default_health_check_interval_secs() -> u32 {
 }
 
 impl Config {
-    /// Returns the default OS-appropriate path (`%APPDATA%\AppRoute\config.json` on Windows).
+    /// Returns the default OS-appropriate path (`%APPDATA%\Easy-Proxy\config\config.json` on Windows).
     pub fn default_path() -> Option<PathBuf> {
-        ProjectDirs::from("", "", "AppRoute").map(|d| d.config_dir().join("config.json"))
+        ProjectDirs::from("", "", "Easy-Proxy").map(|d| d.config_dir().join("config.json"))
     }
 
     /// Validates version and CIDR syntax.

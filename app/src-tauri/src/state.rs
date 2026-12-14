@@ -145,7 +145,7 @@ impl AppState {
     }
 
     /// Tests all configured proxies with bounded concurrency (<= 4), updating the cache
-    /// and emitting `approute://proxy-health` via the engine event bus for each proxy.
+    /// and emitting `easy-proxy://proxy-health` via the engine event bus for each proxy.
     pub async fn test_all_proxies(self: &Arc<Self>) -> HashMap<Uuid, ProxyHealth> {
         let cfg = self.engine.current_config();
         self.prune_proxy_health(&cfg);
@@ -280,6 +280,19 @@ fn resolve_config_path() -> PathBuf {
 
 fn load_or_recover_config(path: &Path) -> (Config, Option<String>) {
     if !path.exists() {
+        if let Some(legacy_dirs) = directories::ProjectDirs::from("", "", "AppRoute") {
+            let legacy_path = legacy_dirs.config_dir().join("config.json");
+            if legacy_path.exists() {
+                if let Ok(cfg) = Config::load(&legacy_path) {
+                    if let Err(err) = cfg.save_atomic(path) {
+                        warn!(path = %path.display(), "failed to migrate legacy config: {err}");
+                    } else {
+                        info!(from = %legacy_path.display(), to = %path.display(), "migrated legacy AppRoute config to Easy-Proxy");
+                        return (cfg, None);
+                    }
+                }
+            }
+        }
         let cfg = Config::default();
         if let Err(err) = cfg.save_atomic(path) {
             warn!(path = %path.display(), "failed to save initial default config: {err}");

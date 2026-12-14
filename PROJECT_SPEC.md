@@ -1,6 +1,6 @@
-# AppRoute — Per-Application Proxy Router
+# Easy-Proxy (formerly AppRoute) — Per-Application Proxy Router
 
-> Working title. Rename freely.
+> Final product name: **Easy-Proxy**.
 > A tiny, Proxifier-like desktop tool: the user sees a list of applications, a list of proxy servers, and **draws a line between an app and a proxy**. Only the apps the user connected are forwarded. Everything else is untouched.
 
 ---
@@ -712,7 +712,7 @@ Privilege split (service + named pipe), fuzzing of parsers, performance pass, co
 
 ## 20. Open questions for the human (ask once, early; otherwise keep the defaults)
 
-1. Final product name and logo.
+1. Final product name and logo. *(Resolved: **Easy-Proxy**)*
 2. Project license (MIT/Apache-2.0 are compatible with dynamically linking WinDivert's LGPL build; confirm after reading its license text).
 3. Is Windows ARM64 required? (Check current WinDivert support before promising it.)
 4. Timeline/priority for Linux and macOS support.

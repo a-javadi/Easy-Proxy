@@ -216,15 +216,15 @@ export const api = {
   }): Promise<() => void> {
     if (!isTauriRuntime()) return () => {};
     const unlisteners: UnlistenFn[] = await Promise.all([
-      listen<EngineStatus>('approute://engine-state', (e) => handlers.onEngineState(e.payload)),
-      listen<ConnEvent[]>('approute://connections-batch', (e) =>
+      listen<EngineStatus>('easy-proxy://engine-state', (e) => handlers.onEngineState(e.payload)),
+      listen<ConnEvent[]>('easy-proxy://connections-batch', (e) =>
         handlers.onConnectionsBatch(e.payload),
       ),
-      listen<StatsSnapshot>('approute://stats', (e) => handlers.onStats(e.payload)),
-      listen<{ id: string; health: ProxyHealth }>('approute://proxy-health', (e) =>
+      listen<StatsSnapshot>('easy-proxy://stats', (e) => handlers.onStats(e.payload)),
+      listen<{ id: string; health: ProxyHealth }>('easy-proxy://proxy-health', (e) =>
         handlers.onProxyHealth(e.payload),
       ),
-      listen<string>('approute://warning', (e) => handlers.onWarning(e.payload)),
+      listen<string>('easy-proxy://warning', (e) => handlers.onWarning(e.payload)),
     ]);
     return () => {
       for (const unlisten of unlisteners) {

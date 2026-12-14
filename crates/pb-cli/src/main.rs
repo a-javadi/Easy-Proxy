@@ -1,6 +1,6 @@
-//! Headless AppRoute CLI (M1 + M2).
+//! Headless Easy-Proxy CLI (M1 + M2).
 //!
-//! Run AppRoute day-to-day from a JSON config file with `pb-cli run --config config.json`,
+//! Run Easy-Proxy day-to-day from a JSON config file with `pb-cli run --config config.json`,
 //! or launch mock proxies, validate configs, test proxies, and run local benchmarks.
 
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 #[derive(Parser, Debug)]
-#[command(name = "pb-cli", about = "AppRoute headless CLI & testing tools")]
+#[command(name = "pb-cli", about = "Easy-Proxy headless CLI & testing tools")]
 struct Cli {
     #[arg(long, default_value = "info")]
     log_level: String,
@@ -36,7 +36,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Run the full AppRoute engine headlessly from a JSON config file (hot-reloads on edit).
+    /// Run the full Easy-Proxy engine headlessly from a JSON config file (hot-reloads on edit).
     Run {
         #[arg(long)]
         config: PathBuf,
@@ -84,7 +84,7 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         timeout_secs: u64,
     },
-    /// Validate an AppRoute JSON config file.
+    /// Validate an Easy-Proxy JSON config file.
     ValidateConfig { path: PathBuf },
     /// Benchmark the relay + SOCKS5 pipeline locally via MockInterceptor (Section 15.4).
     Bench {

@@ -410,7 +410,7 @@ fn pending_and_maintenance_loop(shared: Arc<Shared>) {
                 if !warned_firewall && now.duration_since(started) >= Duration::from_secs(3) {
                     warned_firewall = true;
                     shared.events.emit(Event::Warning(
-                        "FIREWALL SUSPECTED: outbound connections were redirected, but the local relay received 0 responses after 3s. Windows Defender Firewall may be blocking inbound reflected packets to AppRoute.".into(),
+                        "FIREWALL SUSPECTED: outbound connections were redirected, but the local relay received 0 responses after 3s. Windows Defender Firewall may be blocking inbound reflected packets to Easy-Proxy.".into(),
                     ));
                 }
             }

@@ -628,8 +628,8 @@ pub async fn export_config_dialog(
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .add_filter("AppRoute Config", &["json"])
-        .set_file_name("approute-config.json")
+        .add_filter("Easy-Proxy Config", &["json"])
+        .set_file_name("easy-proxy-config.json")
         .save_file(move |file_path| {
             let resolved = file_path.and_then(|fp| fp.into_path().ok());
             let _ = tx.send(resolved);
@@ -667,7 +667,7 @@ pub async fn import_config_dialog(
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .add_filter("AppRoute Config", &["json"])
+        .add_filter("Easy-Proxy Config", &["json"])
         .pick_file(move |file_path| {
             let resolved = file_path.and_then(|fp| fp.into_path().ok());
             let _ = tx.send(resolved);
@@ -738,7 +738,8 @@ fn open_logs_folder_impl() -> Result<(), CommandError> {
 fn ensure_firewall_rule_impl() -> Result<(), CommandError> {
     use crate::sysutil::{current_exe_clean, hidden_command, output_text, run_capture};
 
-    const FIREWALL_RULE_NAME: &str = "AppRoute Local Relay";
+    const FIREWALL_RULE_NAME: &str = "Easy-Proxy Local Relay";
+    const LEGACY_FIREWALL_RULE_NAME: &str = "AppRoute Local Relay";
 
     if !is_elevated() {
         return Err(CommandError::new(
@@ -749,11 +750,13 @@ fn ensure_firewall_rule_impl() -> Result<(), CommandError> {
 
     let exe = current_exe_clean().map_err(|e| CommandError::new("FIREWALL_RULE_FAILED", e))?;
 
-    // Delete any existing rule with the same name so updates stay idempotent.
-    let mut del = hidden_command("netsh.exe");
-    del.args(["advfirewall", "firewall", "delete", "rule"])
-        .arg(format!("name={FIREWALL_RULE_NAME}"));
-    let _ = run_capture(del, "FIREWALL_RULE_FAILED");
+    // Delete any existing rule with the same name (or legacy name) so updates stay idempotent.
+    for old_name in [FIREWALL_RULE_NAME, LEGACY_FIREWALL_RULE_NAME] {
+        let mut del = hidden_command("netsh.exe");
+        del.args(["advfirewall", "firewall", "delete", "rule"])
+            .arg(format!("name={old_name}"));
+        let _ = run_capture(del, "FIREWALL_RULE_FAILED");
+    }
 
     let mut add = hidden_command("netsh.exe");
     add.args(["advfirewall", "firewall", "add", "rule"])
@@ -852,9 +855,9 @@ mod tests {
             config: Config::default(),
             status: EngineStatus::Stopped,
             elevated: false,
-            config_path: r"C:\Users\me\AppData\Roaming\AppRoute\config.json".into(),
+            config_path: r"C:\Users\me\AppData\Roaming\Easy-Proxy\config\config.json".into(),
             recovery_notice: None,
-            logs_dir: r"C:\Users\me\AppData\Roaming\AppRoute\logs".into(),
+            logs_dir: r"C:\Users\me\AppData\Roaming\Easy-Proxy\config\logs".into(),
             autostart_enabled: true,
             proxy_health,
         };
@@ -862,7 +865,7 @@ mod tests {
         let val = serde_json::to_value(&info).unwrap();
         assert_eq!(
             val["logs_dir"],
-            r"C:\Users\me\AppData\Roaming\AppRoute\logs"
+            r"C:\Users\me\AppData\Roaming\Easy-Proxy\config\logs"
         );
         assert_eq!(val["autostart_enabled"], true);
         assert!(val["proxy_health"][proxy_id.to_string()].is_object());

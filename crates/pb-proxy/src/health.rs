@@ -80,7 +80,7 @@ pub async fn test_proxy(
             target.to_authority()
         };
         let req = format!(
-            "GET {path_and_query} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: AppRoute-HealthCheck/1.0\r\nConnection: close\r\n\r\n"
+            "GET {path_and_query} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: Easy-Proxy-HealthCheck/1.0\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(req.as_bytes()).await?;
 

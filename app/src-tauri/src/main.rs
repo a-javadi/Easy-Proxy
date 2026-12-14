@@ -33,7 +33,7 @@ fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>, tray: Arc<Tra
                     match res {
                         Ok(Event::EngineState(status)) => {
                             tray.sync_status(&status);
-                            let _ = app.emit("approute://engine-state", status);
+                            let _ = app.emit("easy-proxy://engine-state", status);
                         }
                         Ok(Event::Connection(ev)) => {
                             if conn_batch.len() < 256 {
@@ -41,16 +41,16 @@ fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>, tray: Arc<Tra
                             }
                         }
                         Ok(Event::Stats(stats)) => {
-                            let _ = app.emit("approute://stats", stats);
+                            let _ = app.emit("easy-proxy://stats", stats);
                         }
                         Ok(Event::ProxyHealth { id, health }) => {
-                            let _ = app.emit("approute://proxy-health", serde_json::json!({
+                            let _ = app.emit("easy-proxy://proxy-health", serde_json::json!({
                                 "id": id,
                                 "health": health,
                             }));
                         }
                         Ok(Event::Warning(msg)) => {
-                            let _ = app.emit("approute://warning", msg);
+                            let _ = app.emit("easy-proxy://warning", msg);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                             warn!(skipped, "UI event bridge lagged; dropped events");
@@ -61,7 +61,7 @@ fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>, tray: Arc<Tra
                 _ = flush.tick() => {
                     if !conn_batch.is_empty() {
                         let batch = std::mem::take(&mut conn_batch);
-                        let _ = app.emit("approute://connections-batch", batch);
+                        let _ = app.emit("easy-proxy://connections-batch", batch);
                     }
                 }
             }
@@ -75,7 +75,7 @@ fn main() {
     let state = match AppState::initialize() {
         Ok(s) => Arc::new(s),
         Err(err) => {
-            error!("failed to initialize AppRoute state: {err:#}");
+            error!("failed to initialize Easy-Proxy state: {err:#}");
             std::process::exit(1);
         }
     };
@@ -129,7 +129,7 @@ fn main() {
                 });
             }
 
-            info!("AppRoute GUI initialized");
+            info!("Easy-Proxy GUI initialized");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -169,7 +169,7 @@ fn main() {
 
     let app = builder
         .build(tauri::generate_context!())
-        .expect("failed to build AppRoute Tauri application");
+        .expect("failed to build Easy-Proxy Tauri application");
 
     app.run(move |_handle, event| {
         if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {

@@ -3,10 +3,10 @@
   <assemblyIdentity
     version="0.1.0.0"
     processorArchitecture="*"
-    name="dev.approute.app"
+    name="dev.easyproxy.desktop"
     type="win32"
   />
-  <description>AppRoute Per-Application Proxy Router</description>
+  <description>Easy-Proxy Per-Application Proxy Router</description>
   <!--
     REQUIRED: Common Controls v6. `tauri-plugin-dialog` -> `rfd` (feature
     `common-controls-v6`) imports `TaskDialogIndirect` from COMCTL32.dll, which

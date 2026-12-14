@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AppRoute",
-  "mainBinaryName": "AppRoute",
+  "productName": "Easy-Proxy",
+  "mainBinaryName": "Easy-Proxy",
   "version": "0.1.0",
-  "identifier": "dev.approute.app",
+  "identifier": "dev.easyproxy.desktop",
   "build": {
     "beforeDevCommand": "npm --prefix ../ui run dev",
     "devUrl": "http://localhost:5173",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "AppRoute",
+        "title": "Easy-Proxy",
         "width": 1180,
         "height": 760,
         "minWidth": 880,
@@ -30,7 +30,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "AppRoute",
+    "publisher": "Easy-Proxy",
     "shortDescription": "Per-application outbound TCP proxy router for Windows",
     "copyright": "MIT OR Apache-2.0",
     "icon": [

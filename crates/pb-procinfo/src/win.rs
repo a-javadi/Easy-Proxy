@@ -701,7 +701,7 @@ fn start_etw_trace(tracker: Arc<ProcessTracker>) -> Result<(UserTrace, JoinHandl
         )
         .build();
 
-    let session_name = format!("AppRoute-ProcMon-{}", std::process::id());
+    let session_name = format!("Easy-Proxy-ProcMon-{}", std::process::id());
     let (mut trace, handle) = UserTrace::new()
         .named(session_name)
         .enable(provider)

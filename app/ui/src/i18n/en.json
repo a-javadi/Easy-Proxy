@@ -1,6 +1,6 @@
 {
   "app": {
-    "name": "AppRoute",
+    "name": "Easy-Proxy",
     "subtitle": "Per-app proxy router"
   },
   "status": {
@@ -140,7 +140,7 @@
     "blockApps": "Block those apps (fail closed)"
   },
   "stopConfirm": {
-    "title": "Stop AppRoute engine?",
+    "title": "Stop Easy-Proxy engine?",
     "message": "Active proxied connections will be reset. New connections will immediately go direct."
   },
   "settings": {
@@ -156,7 +156,7 @@
     "themeSystem": "System",
     "themeLight": "Light",
     "themeDark": "Dark",
-    "autostartWithWindows": "Start AppRoute automatically with Windows",
+    "autostartWithWindows": "Start Easy-Proxy automatically with Windows",
     "autostartAdminHint": "Administrator privileges are required to modify the Windows logon task.",
     "startOnLaunch": "Start engine automatically on launch",
     "minimizeToTray": "Minimize to system tray when closing window",
@@ -185,20 +185,20 @@
     "importSuccess": "Configuration imported. Re-enter proxy passwords if needed.",
     "configPath": "Config file",
     "logsDir": "Logs folder",
-    "udpNotice": "Note: AppRoute routes outbound TCP only. UDP/DNS traffic is not proxied (QUIC blocking prevents browser leaks)."
+    "udpNotice": "Note: Easy-Proxy routes outbound TCP only. UDP/DNS traffic is not proxied (QUIC blocking prevents browser leaks)."
   },
   "banners": {
     "notElevatedTitle": "Administrator privileges required",
-    "notElevatedBody": "AppRoute needs Administrator rights to load the WinDivert packet driver and route application traffic.",
+    "notElevatedBody": "Easy-Proxy needs Administrator rights to load the WinDivert packet driver and route application traffic.",
     "driverFailedTitle": "Packet driver could not be started",
     "driverFailedBody": "WinDivert failed to load. Review the troubleshooting steps below or inspect the log files:",
     "driverHintAntivirus": "Antivirus or endpoint security may be blocking WinDivert64.sys — add an exclusion if needed.",
-    "driverHintFiles": "Ensure WinDivert.dll and WinDivert64.sys sit next to the AppRoute executable.",
+    "driverHintFiles": "Ensure WinDivert.dll and WinDivert64.sys sit next to the Easy-Proxy executable.",
     "driverHintOs": "Verify Windows 10/11 x64 compatibility and check Memory Integrity (HVCI) settings.",
     "firewallTitle": "Windows Firewall may be blocking reflected connections",
-    "firewallBody": "Allow AppRoute inbound TCP in Windows Defender Firewall so locally redirected traffic can reach the relay.",
+    "firewallBody": "Allow Easy-Proxy inbound TCP in Windows Defender Firewall so locally redirected traffic can reach the relay.",
     "firewallAllowedTitle": "Windows Firewall rule added",
-    "firewallAllowedBody": "AppRoute is now allowed for local inbound TCP relay connections.",
+    "firewallAllowedBody": "Easy-Proxy is now allowed for local inbound TCP relay connections.",
     "watchdogTitle": "Engine watchdog triggered",
     "watchdogBody": "Packet processing stalled and was stopped safely to protect your internet connection.",
     "configRecovered": "Configuration was restored automatically from backup (.bak).",
@@ -217,17 +217,17 @@
     "UAC_CANCELLED": "Administrator elevation prompt was cancelled.",
     "UNSUPPORTED_OS": "This feature is only supported on Windows.",
     "AUTOSTART_FAILED": "Could not update the Windows startup scheduled task.",
-    "FIREWALL_RULE_FAILED": "Could not update the Windows Firewall rule. Ensure AppRoute is running as Administrator.",
-    "INVALID_CONFIG_FILE": "The selected file is not a valid AppRoute configuration.",
-    "UNSUPPORTED_CONFIG_VERSION": "The configuration file version is not supported by this version of AppRoute.",
+    "FIREWALL_RULE_FAILED": "Could not update the Windows Firewall rule. Ensure Easy-Proxy is running as Administrator.",
+    "INVALID_CONFIG_FILE": "The selected file is not a valid Easy-Proxy configuration.",
+    "UNSUPPORTED_CONFIG_VERSION": "The configuration file version is not supported by this version of Easy-Proxy.",
     "CONFIG_IMPORT_FAILED": "Could not import the selected configuration file.",
     "CONFIG_EXPORT_FAILED": "Could not export the configuration file.",
     "INVALID_EXE_PATH": "The selected executable path is invalid.",
     "PROCESS_LIST_FAILED": "Could not list running Windows processes.",
     "ICON_EXTRACT_FAILED": "Could not extract the application icon.",
     "DIALOG_CANCELLED": "File selection was cancelled.",
-    "RELAUNCH_FAILED": "Could not relaunch AppRoute with Administrator privileges.",
-    "IMPORT_CONFIG_INVALID": "The selected file is not a valid AppRoute configuration.",
+    "RELAUNCH_FAILED": "Could not relaunch Easy-Proxy with Administrator privileges.",
+    "IMPORT_CONFIG_INVALID": "The selected file is not a valid Easy-Proxy configuration.",
     "OPEN_LOGS_FAILED": "Could not open the logs folder.",
     "GENERIC": "Operation failed: {{message}}"
   },

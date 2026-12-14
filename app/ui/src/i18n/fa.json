@@ -1,6 +1,6 @@
 {
   "app": {
-    "name": "AppRoute",
+    "name": "Easy-Proxy",
     "subtitle": "مسیریابی پراکسی به تفکیک برنامه"
   },
   "status": {
@@ -140,7 +140,7 @@
     "blockApps": "مسدود کردن برنامه‌های متصل (Fail-closed)"
   },
   "stopConfirm": {
-    "title": "توقف موتور AppRoute؟",
+    "title": "توقف موتور Easy-Proxy؟",
     "message": "اتصال‌های فعالِ عبوری از پراکسی ریست می‌شوند. اتصال‌های جدید بلافاصله به‌صورت مستقیم برقرار خواهند شد."
   },
   "settings": {
@@ -156,7 +156,7 @@
     "themeSystem": "پیش‌فرض سیستم",
     "themeLight": "روشن",
     "themeDark": "تیره",
-    "autostartWithWindows": "اجرای خودکار AppRoute هنگام بالا آمدن ویندوز",
+    "autostartWithWindows": "اجرای خودکار Easy-Proxy هنگام بالا آمدن ویندوز",
     "autostartAdminHint": "تغییر وظیفه زمان‌بندی‌شده ورود ویندوز نیاز به دسترسی Administrator دارد.",
     "startOnLaunch": "شروع خودکار موتور هنگام باز شدن برنامه",
     "minimizeToTray": "هنگام بستن پنجره، برنامه در سینی سیستم (System Tray) کوچک شود",
@@ -185,20 +185,20 @@
     "importSuccess": "تنظیمات با موفقیت وارد شد. در صورت نیاز رمز پراکسی‌ها را دوباره وارد کنید.",
     "configPath": "مسیر فایل تنظیمات",
     "logsDir": "پوشه لاگ‌ها",
-    "udpNotice": "توجه: AppRoute فقط ترافیک خروجی TCP را مسیریابی می‌کند. ترافیک UDP/DNS پراکسی نمی‌شود (مسدودسازی QUIC جلوی نشت مرورگرها را می‌گیرد)."
+    "udpNotice": "توجه: Easy-Proxy فقط ترافیک خروجی TCP را مسیریابی می‌کند. ترافیک UDP/DNS پراکسی نمی‌شود (مسدودسازی QUIC جلوی نشت مرورگرها را می‌گیرد)."
   },
   "banners": {
     "notElevatedTitle": "نیاز به دسترسی مدیر سیستم (Administrator)",
-    "notElevatedBody": "برای بارگذاری درایور WinDivert و هدایت ترافیک برنامه‌ها، AppRoute باید با دسترسی Administrator اجرا شود.",
+    "notElevatedBody": "برای بارگذاری درایور WinDivert و هدایت ترافیک برنامه‌ها، Easy-Proxy باید با دسترسی Administrator اجرا شود.",
     "driverFailedTitle": "درایور شبکه بارگذاری نشد",
     "driverFailedBody": "اجرای WinDivert با خطا مواجه شد. موارد زیر را بررسی کنید یا پوشه لاگ‌ها را ببینید:",
     "driverHintAntivirus": "ممکن است آنتی‌ویروس یا نرم‌افزار امنیتی فایل WinDivert64.sys را مسدود کرده باشد؛ در صورت نیاز استثنا اضافه کنید.",
-    "driverHintFiles": "مطمئن شوید فایل‌های WinDivert.dll و WinDivert64.sys کنار فایل اجرایی AppRoute قرار دارند.",
+    "driverHintFiles": "مطمئن شوید فایل‌های WinDivert.dll و WinDivert64.sys کنار فایل اجرایی Easy-Proxy قرار دارند.",
     "driverHintOs": "سازگاری ویندوز ۱۰/۱۱ ۶۴بیتی و تنظیمات Memory Integrity (HVCI) را بررسی کنید.",
     "firewallTitle": "احتمال مسدودسازی توسط فایروال ویندوز",
-    "firewallBody": "در Windows Defender Firewall دسترسی ورودی TCP را برای AppRoute مجاز کنید تا ترافیک ریدایرکت‌شده محلی مسدود نشود.",
+    "firewallBody": "در Windows Defender Firewall دسترسی ورودی TCP را برای Easy-Proxy مجاز کنید تا ترافیک ریدایرکت‌شده محلی مسدود نشود.",
     "firewallAllowedTitle": "قانون فایروال ویندوز اضافه شد",
-    "firewallAllowedBody": "دسترسی ورودی TCP برای رله محلی AppRoute در فایروال ویندوز مجاز شد.",
+    "firewallAllowedBody": "دسترسی ورودی TCP برای رله محلی Easy-Proxy در فایروال ویندوز مجاز شد.",
     "watchdogTitle": "مکانیزم ایمنی (Watchdog) فعال شد",
     "watchdogBody": "پردازش بسته‌ها دچار مکث شد و موتور برای جلوگیری از قطع اینترنت سیستم به‌طور ایمن متوقف شد.",
     "configRecovered": "فایل تنظیمات به‌طور خودکار از نسخه پشتیبان (.bak) بازیابی شد.",
@@ -218,16 +218,16 @@
     "UNSUPPORTED_OS": "این قابلیت فقط در سیستم‌عامل ویندوز پشتیبانی می‌شود.",
     "AUTOSTART_FAILED": "بروزرسانی وظیفه اجرای خودکار ویندوز با خطا مواجه شد.",
     "FIREWALL_RULE_FAILED": "افزودن قانون فایروال ویندوز ناموفق بود. از اجرای برنامه با دسترسی Administrator مطمئن شوید.",
-    "INVALID_CONFIG_FILE": "فایل انتخاب‌شده یک تنظیمات معتبر AppRoute نیست.",
-    "UNSUPPORTED_CONFIG_VERSION": "نسخه فایل تنظیمات توسط این نسخه از AppRoute پشتیبانی نمی‌شود.",
+    "INVALID_CONFIG_FILE": "فایل انتخاب‌شده یک تنظیمات معتبر Easy-Proxy نیست.",
+    "UNSUPPORTED_CONFIG_VERSION": "نسخه فایل تنظیمات توسط این نسخه از Easy-Proxy پشتیبانی نمی‌شود.",
     "CONFIG_IMPORT_FAILED": "ورود فایل تنظیمات انتخاب‌شده با خطا مواجه شد.",
     "CONFIG_EXPORT_FAILED": "ذخیره فایل خروجی تنظیمات با خطا مواجه شد.",
     "INVALID_EXE_PATH": "مسیر فایل اجرایی انتخاب‌شده معتبر نیست.",
     "PROCESS_LIST_FAILED": "دریافت فهرست پردازش‌های در حال اجرای ویندوز ناموفق بود.",
     "ICON_EXTRACT_FAILED": "استخراج آیکون برنامه ناموفق بود.",
     "DIALOG_CANCELLED": "انتخاب فایل لغو شد.",
-    "RELAUNCH_FAILED": "اجرای مجدد AppRoute با دسترسی Administrator ناموفق بود.",
-    "IMPORT_CONFIG_INVALID": "فایل انتخاب‌شده یک تنظیمات معتبر AppRoute نیست.",
+    "RELAUNCH_FAILED": "اجرای مجدد Easy-Proxy با دسترسی Administrator ناموفق بود.",
+    "IMPORT_CONFIG_INVALID": "فایل انتخاب‌شده یک تنظیمات معتبر Easy-Proxy نیست.",
     "OPEN_LOGS_FAILED": "باز کردن پوشه لاگ‌ها با خطا مواجه شد.",
     "GENERIC": "خطا در انجام عملیات: {{message}}"
   },

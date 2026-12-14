@@ -1,8 +1,8 @@
-# AppRoute Architecture
+# Easy-Proxy Architecture
 
 ## 1. Design Principles
 
-1. **Zero system-wide changes:** No TUN adapter, no Windows system proxy changes, no routing-table changes, and no runtime firewall mutations. Closing or crashing AppRoute immediately restores normal networking.
+1. **Zero system-wide changes:** No TUN adapter, no Windows system proxy changes, no routing-table changes, and no runtime firewall mutations. Closing or crashing Easy-Proxy immediately restores normal networking.
 2. **OS-independent core (`pb-core`, `pb-proxy`, `pb-relay`):** All configuration, rule evaluation, process ancestry logic, flow table, proxy clients, domain sniffing, and `Engine` orchestration live in pure cross-platform Rust testable via `MockInterceptor`.
 3. **Narrow `Engine` boundary:** The CLI (`pb-cli`), GUI (`app/src-tauri`), and future privileged service interact with the engine exclusively through `pb_relay::Engine` and `pb_core::Event`.
 4. **Fail-closed & safe-by-default:** Dead/missing proxies reset the client (`SO_LINGER = 0`) instead of silently falling back to direct connections. The local relay rejects any connection not present in `FlowTable` with a matching local interface address.

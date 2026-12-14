@@ -6,7 +6,8 @@ use pb_relay::CredentialStore;
 use tracing::warn;
 use uuid::Uuid;
 
-const SERVICE_NAME: &str = "AppRoute";
+const SERVICE_NAME: &str = "Easy-Proxy";
+const LEGACY_SERVICE_NAME: &str = "AppRoute";
 
 /// Generates the stable Credential Manager key for a proxy entry.
 pub fn credential_key_for_proxy(proxy_id: Uuid) -> String {
@@ -25,17 +26,25 @@ impl KeyringCredentials {
     }
 
     pub fn delete_password(&self, key: &str) {
-        match keyring::Entry::new(SERVICE_NAME, key) {
-            Ok(entry) => {
-                if let Err(err) = entry.delete_credential() {
-                    // Ignore "not found" errors when deleting optional credentials.
-                    if !matches!(err, keyring::Error::NoEntry) {
-                        warn!(key, "failed to delete credential from OS store: {err}");
+        for service in [SERVICE_NAME, LEGACY_SERVICE_NAME] {
+            match keyring::Entry::new(service, key) {
+                Ok(entry) => {
+                    if let Err(err) = entry.delete_credential() {
+                        // Ignore "not found" errors when deleting optional credentials.
+                        if !matches!(err, keyring::Error::NoEntry) {
+                            warn!(
+                                key,
+                                service, "failed to delete credential from OS store: {err}"
+                            );
+                        }
                     }
                 }
-            }
-            Err(err) => {
-                warn!(key, "failed to open keyring entry for deletion: {err}");
+                Err(err) => {
+                    warn!(
+                        key,
+                        service, "failed to open keyring entry for deletion: {err}"
+                    );
+                }
             }
         }
     }
@@ -43,15 +52,22 @@ impl KeyringCredentials {
 
 impl CredentialStore for KeyringCredentials {
     fn get_password(&self, key: &str) -> Option<String> {
-        let entry = keyring::Entry::new(SERVICE_NAME, key).ok()?;
-        match entry.get_password() {
-            Ok(pw) => Some(pw),
-            Err(keyring::Error::NoEntry) => None,
-            Err(err) => {
-                warn!(key, "failed to read credential from OS store: {err}");
-                None
+        for service in [SERVICE_NAME, LEGACY_SERVICE_NAME] {
+            let Ok(entry) = keyring::Entry::new(service, key) else {
+                continue;
+            };
+            match entry.get_password() {
+                Ok(pw) => return Some(pw),
+                Err(keyring::Error::NoEntry) => continue,
+                Err(err) => {
+                    warn!(
+                        key,
+                        service, "failed to read credential from OS store: {err}"
+                    );
+                }
             }
         }
+        None
     }
 }
 
@@ -70,7 +86,7 @@ mod tests {
     #[test]
     fn windows_credential_manager_roundtrip() {
         let store = KeyringCredentials;
-        let test_key = format!("approute-test-{}", Uuid::new_v4());
+        let test_key = format!("easy-proxy-test-{}", Uuid::new_v4());
         store
             .set_password(&test_key, "s3cr3t!pass#test")
             .expect("store password in Windows Credential Manager");

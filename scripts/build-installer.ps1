@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Stages WinDivert 2.2.2 binaries, builds the React frontend, and packages the
-    AppRoute Windows NSIS installer via Tauri v2.
+    Easy-Proxy Windows NSIS installer via Tauri v2.
 
 .DESCRIPTION
     PowerShell 5.1 compatible script that:
@@ -12,7 +12,7 @@
       3. Installs `app/ui` npm dependencies if `node_modules` is absent and runs
          `npm run build` (unless `-DryRun` / `-CheckOnly` is specified).
       4. Invokes the Tauri v2 CLI (`tauri build --bundles nsis --config ...`) to produce
-         the per-machine NSIS installer (`AppRoute_<version>_x64-setup.exe`).
+         the per-machine NSIS installer (`Easy-Proxy_<version>_x64-setup.exe`).
       5. Verifies the generated `.exe` installer exists and reports its path and size.
 
 .PARAMETER DryRun
@@ -145,11 +145,11 @@ foreach ($requiredPath in @($TauriConfPath, $BundleConfPath, $HooksNshPath)) {
 $tauriConf = (Get-Content -LiteralPath $TauriConfPath -Raw -Encoding UTF8) | ConvertFrom-Json
 $bundleConf = (Get-Content -LiteralPath $BundleConfPath -Raw -Encoding UTF8) | ConvertFrom-Json
 
-if ($tauriConf.productName -ne "AppRoute") {
-    throw "Expected productName 'AppRoute' in $TauriConfPath, found '$($tauriConf.productName)'."
+if ($tauriConf.productName -ne "Easy-Proxy") {
+    throw "Expected productName 'Easy-Proxy' in $TauriConfPath, found '$($tauriConf.productName)'."
 }
-if ($tauriConf.mainBinaryName -ne "AppRoute") {
-    throw "Expected mainBinaryName 'AppRoute' in $TauriConfPath, found '$($tauriConf.mainBinaryName)'."
+if ($tauriConf.mainBinaryName -ne "Easy-Proxy") {
+    throw "Expected mainBinaryName 'Easy-Proxy' in $TauriConfPath, found '$($tauriConf.mainBinaryName)'."
 }
 if (-not $tauriConf.bundle.active) {
     throw "bundle.active must be true in $TauriConfPath."
@@ -174,7 +174,7 @@ if ($resolvedHooks -ne $HooksNshPath) {
 }
 
 $hooksText = Get-Content -LiteralPath $HooksNshPath -Raw -Encoding UTF8
-foreach ($token in @("NSIS_HOOK_POSTINSTALL", "NSIS_HOOK_PREUNINSTALL", "NSIS_HOOK_POSTUNINSTALL", "nsExec::ExecToLog", "IfSilent", "AppRoute Local Relay", "sc.exe", "schtasks.exe")) {
+foreach ($token in @("NSIS_HOOK_POSTINSTALL", "NSIS_HOOK_PREUNINSTALL", "NSIS_HOOK_POSTUNINSTALL", "nsExec::ExecToLog", "IfSilent", "Easy-Proxy Local Relay", "sc.exe", "schtasks.exe")) {
     if ($hooksText -notmatch [regex]::Escape($token)) {
         throw "Expected '$token' inside $HooksNshPath."
     }

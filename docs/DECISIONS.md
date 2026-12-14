@@ -81,5 +81,12 @@ This file records technical decisions made during AppRoute development, along wi
   4. Use `npm` for `app/ui` (matching the system toolchain cleanly without extra global installs), enforcing `tsc --noEmit` (`strict: true`, no `any`) and `eslint` flat config.
 - **Rationale:** Keeps `cargo test --workspace` working non-elevated in CI and local development while guaranteeing release executables prompt for Administrator elevation automatically via Windows manifest, and satisfies Section 13.3 (zero remote webview content, strict CSP, no plaintext secrets).
 
+## D009 — Final Product Branding: `Easy-Proxy`
+
+- **Date:** 2026-12-14
+- **Milestone:** M4
+- **Decision:** Rename the user-facing and OS-facing product name from working title `AppRoute` to `Easy-Proxy` (`mainBinaryName: "Easy-Proxy"`, `identifier: "dev.easyproxy.desktop"`, `%APPDATA%\Easy-Proxy\`, tray/autostart task `"Easy-Proxy"`, firewall rule `"Easy-Proxy Local Relay"`, Credential Manager service `"Easy-Proxy"` with read/cleanup fallback for legacy `"AppRoute"` entries and one-time config migration).
+- **Rationale:** Matches Section 20 #1 product naming decision requested by the user while keeping internal workspace crate names (`pb-*`) stable.
+
 
 

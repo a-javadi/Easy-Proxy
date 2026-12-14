@@ -3,7 +3,7 @@ name = "approute-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "AppRoute desktop GUI application (Tauri v2 wrapper over the AppRoute Engine)"
+description = "Easy-Proxy desktop GUI application (Tauri v2 wrapper over the Easy-Proxy Engine)"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

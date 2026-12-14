@@ -3,7 +3,7 @@ name = "pb-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Headless CLI for AppRoute: mock proxy servers, proxy testing, config validation, and relay benchmarks"
+description = "Headless CLI for Easy-Proxy: mock proxy servers, proxy testing, config validation, and relay benchmarks"
 
 [dependencies]
 anyhow.workspace = true

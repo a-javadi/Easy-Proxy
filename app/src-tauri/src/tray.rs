@@ -1,6 +1,6 @@
 //! Tauri v2 system tray integration (Section 12.5).
 //!
-//! Provides Start/Stop Engine (with dynamic label updates), Show AppRoute, and
+//! Provides Start/Stop Engine (with dynamic label updates), Show Easy-Proxy, and
 //! Quit actions, plus left-click / double-click to restore and focus the main window.
 
 use std::sync::Arc;
@@ -35,7 +35,8 @@ impl TrayController {
             None::<&str>,
         )?;
         let sep = PredefinedMenuItem::separator(app)?;
-        let show_item = MenuItem::with_id(app, MENU_ID_SHOW, "Show AppRoute", true, None::<&str>)?;
+        let show_item =
+            MenuItem::with_id(app, MENU_ID_SHOW, "Show Easy-Proxy", true, None::<&str>)?;
         let quit_item = MenuItem::with_id(app, MENU_ID_QUIT, "Quit", true, None::<&str>)?;
 
         let menu = Menu::with_items(app, &[&toggle_item, &sep, &show_item, &quit_item])?;
@@ -146,9 +147,9 @@ fn toggle_label_for(status: &EngineStatus) -> &'static str {
 
 fn tooltip_for(status: &EngineStatus) -> &'static str {
     match status {
-        EngineStatus::Running => "AppRoute — Running",
-        EngineStatus::Starting => "AppRoute — Starting",
-        EngineStatus::Stopped => "AppRoute — Stopped",
-        EngineStatus::Error(_) => "AppRoute — Error",
+        EngineStatus::Running => "Easy-Proxy — Running",
+        EngineStatus::Starting => "Easy-Proxy — Starting",
+        EngineStatus::Stopped => "Easy-Proxy — Stopped",
+        EngineStatus::Error(_) => "Easy-Proxy — Error",
     }
 }

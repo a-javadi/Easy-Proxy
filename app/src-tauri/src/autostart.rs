@@ -1,12 +1,13 @@
 //! Windows autostart via Task Scheduler (Section 13.1).
 //!
-//! AppRoute requires Administrator rights, and `HKCU\...\Run` entries cannot launch
+//! Easy-Proxy requires Administrator rights, and `HKCU\...\Run` entries cannot launch
 //! elevated apps without a UAC prompt, so autostart is implemented as a Scheduled
-//! Task named `AppRoute` (`schtasks.exe /SC ONLOGON /RL HIGHEST /F`).
+//! Task named `Easy-Proxy` (`schtasks.exe /SC ONLOGON /RL HIGHEST /F`).
 //! We NEVER write the `Run` registry key.
 
 /// Name of the Scheduled Task used for autostart.
-pub const TASK_NAME: &str = "AppRoute";
+pub const TASK_NAME: &str = "Easy-Proxy";
+const LEGACY_TASK_NAME: &str = "AppRoute";
 
 #[cfg(windows)]
 pub use imp::{is_enabled, set_enabled};
@@ -26,11 +27,11 @@ fn format_task_run(exe_path: &str) -> String {
 mod imp {
     use tracing::info;
 
-    use super::{format_task_run, TASK_NAME};
+    use super::{format_task_run, LEGACY_TASK_NAME, TASK_NAME};
     use crate::commands::CommandError;
     use crate::sysutil::{current_exe_clean, hidden_command, output_text, run_capture};
 
-    /// Returns `true` if the `AppRoute` Scheduled Task exists.
+    /// Returns `true` if the `Easy-Proxy` Scheduled Task exists.
     pub fn is_enabled() -> bool {
         let mut cmd = hidden_command("schtasks.exe");
         cmd.args(["/Query", "/TN", TASK_NAME]);
@@ -40,13 +41,19 @@ mod imp {
         }
     }
 
-    /// Creates (or replaces) / deletes the `AppRoute` Scheduled Task.
+    /// Creates (or replaces) / deletes the `Easy-Proxy` Scheduled Task.
     pub fn set_enabled(enabled: bool) -> Result<(), CommandError> {
         if enabled {
             create_task()
         } else {
             delete_task()
         }
+    }
+
+    fn delete_task_by_name(name: &str) {
+        let mut cmd = hidden_command("schtasks.exe");
+        cmd.args(["/Delete", "/TN", name, "/F"]);
+        let _ = run_capture(cmd, "AUTOSTART_FAILED");
     }
 
     fn create_task() -> Result<(), CommandError> {
@@ -60,6 +67,7 @@ mod imp {
 
         let out = run_capture(cmd, "AUTOSTART_FAILED")?;
         if out.status.success() {
+            delete_task_by_name(LEGACY_TASK_NAME);
             info!("autostart scheduled task created");
             Ok(())
         } else {
@@ -68,6 +76,7 @@ mod imp {
     }
 
     fn delete_task() -> Result<(), CommandError> {
+        delete_task_by_name(LEGACY_TASK_NAME);
         if !is_enabled() {
             return Ok(());
         }
@@ -115,15 +124,18 @@ mod stub {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
+    const _: &str = LEGACY_TASK_NAME;
+
     #[test]
     fn task_run_wraps_exe_path_in_quotes() {
         assert_eq!(
-            format_task_run(r"C:\Program Files\AppRoute\AppRoute.exe"),
-            r#""C:\Program Files\AppRoute\AppRoute.exe""#
+            format_task_run(r"C:\Program Files\Easy-Proxy\Easy-Proxy.exe"),
+            r#""C:\Program Files\Easy-Proxy\Easy-Proxy.exe""#
         );
         assert_eq!(
-            format_task_run(r#"  "C:\AppRoute\AppRoute.exe"  "#),
-            r#""C:\AppRoute\AppRoute.exe""#
+            format_task_run(r#"  "C:\Easy-Proxy\Easy-Proxy.exe"  "#),
+            r#""C:\Easy-Proxy\Easy-Proxy.exe""#
         );
     }
 }
