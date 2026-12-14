@@ -253,23 +253,24 @@ foreach ($staged in @($StagedDll, $StagedSys, $StagedLicense)) {
     Write-Host ("  Staged {0,-22} ({1:N0} bytes)" -f $item.Name, $item.Length)
 }
 
-Write-Step "Checking Cargo target directory for locked WinDivert driver files"
+Write-Step "Checking Cargo target directory for locked binary or WinDivert files"
 
 $OriginalCargoTargetDir = $env:CARGO_TARGET_DIR
 $BaseCargoTargetDir = Resolve-CargoTargetDirectory -RepoRoot $RepoRoot
 $ProfileSubdir = if ($DryRun) { "debug" } else { "release" }
 $ProfileTargetDir = Join-Path $BaseCargoTargetDir $ProfileSubdir
-$CheckFiles = @("WinDivert64.sys", "WinDivert.dll")
+$CheckFiles = @("WinDivert64.sys", "WinDivert.dll", "$($tauriConf.mainBinaryName).exe", "approute-app.exe")
 $LockedFiles = @($CheckFiles | ForEach-Object { Join-Path $ProfileTargetDir $_ } | Where-Object { Test-FileLocked $_ })
 
 if ($LockedFiles.Count -gt 0) {
-    Write-Host "  Detected write-locked WinDivert file(s) in ${ProfileTargetDir}:" -ForegroundColor Yellow
+    Write-Host "  Detected write-locked file(s) in ${ProfileTargetDir}:" -ForegroundColor Yellow
     foreach ($lockedPath in $LockedFiles) {
         Write-Host "    $lockedPath" -ForegroundColor Yellow
     }
 
+    $hasLockedDriver = @($LockedFiles | Where-Object { $_ -match 'WinDivert' }).Count -gt 0
     $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if ($isAdmin) {
+    if ($hasLockedDriver -and $isAdmin) {
         Write-Host "  Running elevated; attempting 'sc.exe stop WinDivert'..."
         $prevPref = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
@@ -287,16 +288,25 @@ $EffectiveTargetDir = $BaseCargoTargetDir
 $IsolatedCargoTarget = $false
 if ($LockedFiles.Count -gt 0) {
     if ([string]::IsNullOrWhiteSpace($OriginalCargoTargetDir)) {
-        $EffectiveTargetDir = Join-Path $RepoRoot "target\installer-build"
+        $Candidates = @("target\installer-build") + (2..5 | ForEach-Object { "target\installer-build-$_" })
+        $Chosen = $null
+        foreach ($relCandidate in $Candidates) {
+            $candidateDir = Join-Path $RepoRoot $relCandidate
+            $candidateLocked = @($CheckFiles | ForEach-Object { Join-Path (Join-Path $candidateDir $ProfileSubdir) $_ } | Where-Object { Test-FileLocked $_ })
+            if ($candidateLocked.Count -eq 0) {
+                $Chosen = $candidateDir
+                break
+            }
+        }
+        if ($null -eq $Chosen) {
+            throw "All isolated target directories also have write-locked binary or driver files."
+        }
+        $EffectiveTargetDir = $Chosen
         $env:CARGO_TARGET_DIR = $EffectiveTargetDir
         $IsolatedCargoTarget = $true
-        Write-Host "  WinDivert64.sys is still locked (active WinDivert driver service). Isolating build in '$EffectiveTargetDir'." -ForegroundColor Yellow
-        $IsolatedLocked = @($CheckFiles | ForEach-Object { Join-Path (Join-Path $EffectiveTargetDir $ProfileSubdir) $_ } | Where-Object { Test-FileLocked $_ })
-        if ($IsolatedLocked.Count -gt 0) {
-            throw "Isolated target directory '$EffectiveTargetDir' also has write-locked WinDivert file(s): $($IsolatedLocked -join ', ')."
-        }
+        Write-Host "  Locked file(s) remain in '$ProfileTargetDir'. Isolating build in '$EffectiveTargetDir'." -ForegroundColor Yellow
     } else {
-        throw "WinDivert file(s) in '$ProfileTargetDir' are write-locked by an active WinDivert service and CARGO_TARGET_DIR is explicitly pinned ('$OriginalCargoTargetDir'). Run 'sc.exe stop WinDivert' from an elevated prompt or unset CARGO_TARGET_DIR and retry."
+        throw "Locked file(s) in '$ProfileTargetDir' prevent writing and CARGO_TARGET_DIR is explicitly pinned ('$OriginalCargoTargetDir'). Close running Easy-Proxy / stop WinDivert or unset CARGO_TARGET_DIR and retry."
     }
 } else {
     Write-Host "  Target directory OK: $ProfileTargetDir"

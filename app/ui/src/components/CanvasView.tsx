@@ -488,21 +488,21 @@ function CanvasInner({
 
     const nextEdges: Edge[] = [];
     for (const app of filteredApps) {
-      // Apps routed to Direct only show an edge if the user explicitly connected or keep Direct clean?
-      // Show edges for Proxy and Block clearly; Direct apps remain unconnected unless targeted to Proxy/Block
-      // (per spec 12.2: "An app with no edge is untouched (goes direct, no rule)").
-      if (app.target.type === 'direct') continue;
       if (app.target.type === 'proxy' && !proxySet.has(app.target.proxy_id)) continue;
 
+      const isDirect = app.target.type === 'direct';
       const isBlock = app.target.type === 'block';
+      const isProxy = app.target.type === 'proxy';
       const recentlyActive = now - (activeAppTimestamps[app.id] ?? 0) < 5000;
-      const stroke = isBlock ? '#e11d48' : '#2563eb';
+      const stroke = isDirect ? '#64748b' : isBlock ? '#e11d48' : '#2563eb';
+      const targetId = targetToNodeId(app.target);
       nextEdges.push({
-        id: `edge:${app.id}`,
+        id: `edge:${app.id}:${targetId}`,
         source: appNodeId(app.id),
-        target: targetToNodeId(app.target),
+        target: targetId,
         type: 'default',
-        animated: running && (!isBlock || recentlyActive),
+        deletable: !isDirect,
+        animated: running && (isProxy || recentlyActive),
         style: {
           stroke,
           strokeWidth: recentlyActive ? 3 : 2.25,
@@ -588,6 +588,7 @@ function CanvasInner({
   const handleEdgesDelete = useCallback(
     (deleted: Edge[]) => {
       for (const edge of deleted) {
+        if (edge.target === TARGET_DIRECT_NODE_ID) continue;
         if (edge.source.startsWith('app:')) {
           const appId = edge.source.slice('app:'.length);
           void setAppTarget(appId, { type: 'direct' });
