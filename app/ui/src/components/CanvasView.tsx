@@ -9,6 +9,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
+  useNodesInitialized,
   useNodesState,
   useReactFlow,
   type Connection,
@@ -522,6 +523,26 @@ function CanvasInner({
   const [nodes, setNodes, onNodesChange] = useNodesState<RouteNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const fittedOnce = useRef(false);
+  const canvasContainerRef = useRef<HTMLDivElement | null>(null);
+  const [containerReady, setContainerReady] = useState(false);
+  const nodesInitialized = useNodesInitialized();
+
+  useEffect(() => {
+    const el = canvasContainerRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      setContainerReady(rect.width > 0 && rect.height > 0);
+    };
+    updateSize();
+
+    const observer = new ResizeObserver(() => {
+      updateSize();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const filteredApps = useMemo(() => {
     const apps = config?.apps ?? [];
@@ -565,10 +586,10 @@ function CanvasInner({
 
     const defaultTarget = config.settings.default_target;
     const defaultTargetNodeId = targetToNodeId(defaultTarget);
-    const minAppY = config.apps.reduce(
-      (min, app) => Math.min(min, app.canvas ? app.canvas[1] : 176),
-      Infinity,
-    );
+    const minAppY = config.apps.reduce((min, app) => {
+      const y = app.canvas && Number.isFinite(app.canvas[1]) ? app.canvas[1] : 176;
+      return Math.min(min, y);
+    }, Infinity);
     const defaultY = Number.isFinite(minAppY) ? Math.min(40, minAppY - 128) : 40;
 
     const nextNodes: RouteNode[] = [
@@ -584,7 +605,10 @@ function CanvasInner({
     ];
 
     filteredApps.forEach((app, idx) => {
-      const pos = app.canvas ? { x: app.canvas[0], y: app.canvas[1] } : { x: 40, y: 176 + idx * 116 };
+      const pos =
+        app.canvas && Number.isFinite(app.canvas[0]) && Number.isFinite(app.canvas[1])
+          ? { x: app.canvas[0], y: app.canvas[1] }
+          : { x: 40, y: 176 + idx * 116 };
       const key = getNormalizedExeKey(app.exe_path);
       const childNodes = childTreeByApp[app.id] ?? [];
       nextNodes.push({
@@ -694,15 +718,21 @@ function CanvasInner({
       );
     }
 
-    setNodes(nextNodes);
+    setNodes((prev) => {
+      const prevById = new Map(prev.map((n) => [n.id, n]));
+      return nextNodes.map((next) => {
+        const existing = prevById.get(next.id);
+        if (!existing) return next;
+        return {
+          ...next,
+          ...(existing.measured ? { measured: existing.measured } : {}),
+          ...(existing.selected !== undefined ? { selected: existing.selected } : {}),
+          ...(existing.dragging !== undefined ? { dragging: existing.dragging } : {}),
+          position: existing.dragging ? existing.position : next.position,
+        };
+      });
+    });
     setEdges(nextEdges);
-
-    if (!fittedOnce.current && nextNodes.length > 0) {
-      fittedOnce.current = true;
-      window.setTimeout(() => {
-        void fitView({ padding: 0.22, maxZoom: 1.05, duration: 250 });
-      }, 40);
-    }
   }, [
     config,
     filteredApps,
@@ -724,12 +754,22 @@ function CanvasInner({
     onDeleteProxy,
     setNodes,
     setEdges,
-    fitView,
   ]);
+
+  useEffect(() => {
+    if (fittedOnce.current || !nodesInitialized || !containerReady || nodes.length === 0) {
+      return;
+    }
+    const frameId = window.requestAnimationFrame(() => {
+      fittedOnce.current = true;
+      void fitView({ padding: 0.22, maxZoom: 1.05, duration: 200 });
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [nodesInitialized, containerReady, nodes.length, fitView]);
 
   // Pan and center canvas on the highlighted app node when clicked in ConnectionsDrawer.
   useEffect(() => {
-    if (!highlightedAppId || !config) return;
+    if (!highlightedAppId || !config || !containerReady) return;
     const appIdx = config.apps.findIndex((a) => a.id === highlightedAppId);
     if (appIdx < 0) return;
 
@@ -742,16 +782,21 @@ function CanvasInner({
     const nodeId = appNodeId(highlightedAppId);
     const frameId = window.requestAnimationFrame(() => {
       const flowNode = getNode(nodeId);
-      const x = flowNode ? flowNode.position.x : app.canvas ? app.canvas[0] : 40;
-      const y = flowNode ? flowNode.position.y : app.canvas ? app.canvas[1] : 40 + appIdx * 116;
+      const rawX = flowNode ? flowNode.position.x : app.canvas ? app.canvas[0] : 40;
+      const rawY = flowNode ? flowNode.position.y : app.canvas ? app.canvas[1] : 176 + appIdx * 116;
+      const x = Number.isFinite(rawX) ? rawX : 40;
+      const y = Number.isFinite(rawY) ? rawY : 176 + appIdx * 116;
       const width = flowNode?.measured?.width ?? 256;
       const height = flowNode?.measured?.height ?? 96;
-      const targetZoom = Math.min(Math.max(getZoom(), 0.85), 1.15);
+      const currentZoom = getZoom();
+      const targetZoom = Number.isFinite(currentZoom)
+        ? Math.min(Math.max(currentZoom, 0.85), 1.15)
+        : 1;
       void setCenter(x + width / 2, y + height / 2, { zoom: targetZoom, duration: 350 });
     });
 
     return () => window.cancelAnimationFrame(frameId);
-  }, [highlightedAppId, config, filteredApps, getNode, getZoom, setCenter]);
+  }, [highlightedAppId, config, filteredApps, containerReady, getNode, getZoom, setCenter]);
 
   const handleConnect = useCallback(
     (conn: Connection) => {
@@ -829,7 +874,7 @@ function CanvasInner({
     (config?.settings.default_target.type ?? 'direct') === 'direct';
 
   return (
-    <div className="relative flex flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
       {/* Sub-toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/80 px-4 py-2 backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
         <div className="flex items-center gap-2">
@@ -892,8 +937,13 @@ function CanvasInner({
       </div>
 
       {/* React Flow canvas is ALWAYS dir="ltr" so flow runs Left (Apps) -> Right (Proxies) */}
-      <div dir="ltr" className="relative flex-1">
+      <div
+        ref={canvasContainerRef}
+        dir="ltr"
+        className="relative min-h-0 h-full w-full flex-1 overflow-hidden"
+      >
         <ReactFlow
+          className="h-full w-full"
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}

@@ -20,6 +20,8 @@ import {
   type Settings,
   type StatsSnapshot,
   type Target,
+  type UpdateInfo,
+  type UpdateProgress,
 } from '../types';
 import { normalizeExeKey } from '../utils/format';
 
@@ -39,6 +41,7 @@ const HIGHLIGHT_DURATION_MS = 3200;
 
 interface AppStore {
   initialized: boolean;
+  appVersion: string;
   config: Config | null;
   status: EngineStatus;
   elevated: boolean;
@@ -64,6 +67,12 @@ interface AppStore {
   loopGuardExes: Record<string, boolean>;
   banners: AppBanner[];
   lastError: { code: string; message: string } | null;
+  updateInfo: UpdateInfo | null;
+  checkingUpdate: boolean;
+  installingUpdate: boolean;
+  updateProgress: UpdateProgress | null;
+  updateError: { code: string; message: string } | null;
+  updateBannerDismissed: boolean;
 
   initialize: () => Promise<() => void>;
   setViewMode: (mode: ViewMode) => void;
@@ -107,6 +116,9 @@ interface AppStore {
   openLogsFolder: () => Promise<void>;
   exportConfigDialog: () => Promise<boolean>;
   importConfigDialog: () => Promise<Config | null>;
+  checkForUpdate: (silent?: boolean) => Promise<UpdateInfo | null>;
+  installUpdate: () => Promise<void>;
+  dismissUpdateBanner: () => void;
 }
 
 const inflightIcons = new Set<string>();
@@ -128,6 +140,7 @@ function normalizeConfig(cfg: Config): Config {
       default_target: cfg.settings.default_target ?? { type: 'direct' },
       minimize_to_tray: cfg.settings.minimize_to_tray ?? true,
       health_check_interval_secs: cfg.settings.health_check_interval_secs ?? 60,
+      auto_check_updates: cfg.settings.auto_check_updates ?? true,
     },
   };
 }
@@ -208,6 +221,7 @@ function classifyEngineErrorCode(code: string, message: string): string {
 
 export const useAppStore = create<AppStore>((set, get) => ({
   initialized: false,
+  appVersion: '0.1.0',
   config: null,
   status: { state: 'stopped' },
   elevated: false,
@@ -233,6 +247,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
   loopGuardExes: {},
   banners: [],
   lastError: null,
+  updateInfo: null,
+  checkingUpdate: false,
+  installingUpdate: false,
+  updateProgress: null,
+  updateError: null,
+  updateBannerDismissed: false,
 
   async initialize() {
     connSlotMap.clear();
@@ -264,6 +284,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
     set({
       initialized: true,
+      appVersion: boot.app_version ?? '0.1.0',
       config,
       status: boot.status,
       elevated: boot.elevated,
@@ -401,9 +422,24 @@ export const useAppStore = create<AppStore>((set, get) => ({
           stats: !service_connected && !s.elevated ? null : s.stats,
         }));
       },
+      onUpdateProgress: (progress) => {
+        set({ updateProgress: progress });
+      },
     });
 
-    return unsubscribe;
+    let updateTimer: number | null = null;
+    if (config.settings.auto_check_updates !== false) {
+      updateTimer = window.setTimeout(() => {
+        void get().checkForUpdate(true);
+      }, 2500);
+    }
+
+    return () => {
+      if (updateTimer !== null) {
+        window.clearTimeout(updateTimer);
+      }
+      unsubscribe();
+    };
   },
 
   setViewMode: (viewMode) => set({ viewMode }),
@@ -873,6 +909,64 @@ export const useAppStore = create<AppStore>((set, get) => ({
       throw err;
     }
   },
+
+  async checkForUpdate(silent = false) {
+    if (get().checkingUpdate || get().installingUpdate) return get().updateInfo;
+    set({
+      checkingUpdate: true,
+      ...(silent ? {} : { updateError: null }),
+    });
+    try {
+      const info = await api.checkForUpdate();
+      set((s) => ({
+        updateInfo: info,
+        checkingUpdate: false,
+        updateError: null,
+        updateBannerDismissed:
+          info.available && info.latest_version !== s.updateInfo?.latest_version
+            ? false
+            : s.updateBannerDismissed,
+      }));
+      return info;
+    } catch (err) {
+      const extracted = extractError(err);
+      set({
+        checkingUpdate: false,
+        ...(silent ? {} : { updateError: extracted }),
+      });
+      if (!silent) {
+        throw err;
+      }
+      return null;
+    }
+  },
+
+  async installUpdate() {
+    const info = get().updateInfo;
+    if (get().installingUpdate) return;
+    set({
+      installingUpdate: true,
+      updateError: null,
+      updateProgress: {
+        phase: 'checking',
+        version: info?.latest_version ?? null,
+        downloaded_bytes: 0,
+        total_bytes: null,
+      },
+    });
+    try {
+      await api.installUpdate(info?.latest_version ?? null);
+    } catch (err) {
+      set({
+        installingUpdate: false,
+        updateProgress: null,
+        updateError: extractError(err),
+      });
+      throw err;
+    }
+  },
+
+  dismissUpdateBanner: () => set({ updateBannerDismissed: true }),
 }));
 
 export function getNormalizedExeKey(exePath: string): string {

@@ -38,8 +38,12 @@
 
   ; Resolve the installing desktop user's SID (ignoring LocalSystem S-1-5-18 if deployed under SYSTEM)
   ; and store it in HKLM\Software\Easy-Proxy\AllowedUserSid so the service restricts pipe DACL.
+  ; During an in-place /UPDATE, preserve any previously saved AllowedUserSid if no interactive
+  ; desktop session is detected at the moment of the silent upgrade.
   SetRegView 64
-  DeleteRegValue HKLM "Software\Easy-Proxy" "AllowedUserSid"
+  ${If} $UpdateMode <> 1
+    DeleteRegValue HKLM "Software\Easy-Proxy" "AllowedUserSid"
+  ${EndIf}
   nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$sys=(New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid,$$null)).Value; $$sid=$$null; try { $$cs=Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop; if ($$cs.UserName) { $$sid=(New-Object System.Security.Principal.NTAccount($$cs.UserName)).Translate([System.Security.Principal.SecurityIdentifier]).Value } } catch {}; if (-not $$sid -or $$sid -eq $$sys) { $$cur=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($$cur -and $$cur -ne $$sys) { $$sid=$$cur } else { $$sid=$$null } }; if ($$sid -and $$sid -ne $$sys) { [Console]::Write($$sid) }"'
   Pop $0
   Pop $1

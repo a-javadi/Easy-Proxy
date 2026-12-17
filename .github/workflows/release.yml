@@ -1,0 +1,150 @@
+name: Release Easy-Proxy (Windows x64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (defaults to v<version> from tauri.conf.json)'
+        required: false
+        default: ''
+      release_notes:
+        description: 'Release notes summary embedded in latest.json'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build, Sign & Publish NSIS Installer
+    runs-on: windows-latest
+    shell: pwsh
+    env:
+      CARGO_TERM_COLOR: always
+      WINDIVERT_URL: https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip
+      WINDIVERT_DLL_SHA256: C1E060EE19444A259B2162F8AF0F3FE8C4428A1C6F694DCE20DE194AC8D7D9A2
+      WINDIVERT_SYS_SHA256: 8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release version and signing key secret
+        id: meta
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          $tauriConf = Get-Content -LiteralPath "app/src-tauri/tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          $version = [string]$tauriConf.version
+          $tag = if ("${{ github.event_name }}" -eq "push") {
+            "${{ github.ref_name }}"
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.tag }}")) {
+            "${{ inputs.tag }}"
+          } else {
+            "v$version"
+          }
+
+          if ($tag -ne "v$version") {
+            throw "Release tag '$tag' does not match version '$version' in app/src-tauri/tauri.conf.json. Bump version before tagging."
+          }
+
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_KEY)) {
+            throw "Repository secret TAURI_SIGNING_PRIVATE_KEY is missing. Add your Minisign private key in Settings -> Secrets and variables -> Actions."
+          }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Releasing Easy-Proxy $tag (v$version)"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: app/ui/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: app/ui
+        run: npm ci
+
+      - name: Frontend typecheck & lint
+        working-directory: app/ui
+        run: |
+          npm run typecheck
+          npm run lint
+
+      - name: Rust format, clippy, and unit tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Download and verify official WinDivert 2.2.2-A binaries
+        run: |
+          $zipPath = Join-Path $env:RUNNER_TEMP "WinDivert-2.2.2-A.zip"
+          $destRoot = "third_party/windivert"
+          New-Item -ItemType Directory -Force -Path $destRoot | Out-Null
+          Invoke-WebRequest -Uri $env:WINDIVERT_URL -OutFile $zipPath
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $destRoot -Force
+
+          $dllPath = Join-Path $destRoot "WinDivert-2.2.2-A/x64/WinDivert.dll"
+          $sysPath = Join-Path $destRoot "WinDivert-2.2.2-A/x64/WinDivert64.sys"
+          $dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash
+          $sysHash = (Get-FileHash -LiteralPath $sysPath -Algorithm SHA256).Hash
+
+          if ($dllHash -ne $env:WINDIVERT_DLL_SHA256) {
+            throw "WinDivert.dll SHA256 mismatch! Expected $env:WINDIVERT_DLL_SHA256, got $dllHash"
+          }
+          if ($sysHash -ne $env:WINDIVERT_SYS_SHA256) {
+            throw "WinDivert64.sys SHA256 mismatch! Expected $env:WINDIVERT_SYS_SHA256, got $sysHash"
+          }
+          Write-Host "WinDivert 2.2.2-A binaries verified successfully."
+
+      - name: Build and sign Windows NSIS installer + latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $notes = "${{ inputs.release_notes }}"
+          $argsList = @(
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-File", "scripts/build-installer.ps1",
+            "-Sign",
+            "-SkipFrontendInstall",
+            "-ReleaseTag", "${{ steps.meta.outputs.tag }}",
+            "-GithubRepo", "${{ github.repository }}"
+          )
+          if (-not [string]::IsNullOrWhiteSpace($notes)) {
+            $argsList += @("-ReleaseNotes", $notes)
+          }
+          & powershell.exe @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish GitHub Release with signed updater assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Easy-Proxy ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            target/release/bundle/nsis/Easy-Proxy_${{ steps.meta.outputs.version }}_x64-setup.exe
+            target/release/bundle/nsis/Easy-Proxy_${{ steps.meta.outputs.version }}_x64-setup.exe.sig
+            target/release/bundle/nsis/latest.json
+            target/release/bundle/nsis/SHA256SUMS.txt

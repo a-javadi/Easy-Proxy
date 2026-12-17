@@ -16,6 +16,9 @@ import type {
   ServiceMode,
   StatsSnapshot,
   Target,
+  UpdateInfo,
+  UpdateInstallResult,
+  UpdateProgress,
 } from '../types';
 import { normalizeExeKey } from '../utils/format';
 
@@ -47,6 +50,7 @@ const DEFAULT_PREVIEW_CONFIG: Config = {
     autostart_with_windows: false,
     minimize_to_tray: true,
     health_check_interval_secs: 60,
+    auto_check_updates: true,
     language: 'system',
     theme: 'system',
     test_url: 'http://cp.cloudflare.com/generate_204',
@@ -57,6 +61,7 @@ export const api = {
   async getBootstrap(): Promise<BootstrapInfo> {
     if (!isTauriRuntime()) {
       return {
+        app_version: '0.1.0',
         config: DEFAULT_PREVIEW_CONFIG,
         status: { state: 'stopped' },
         elevated: false,
@@ -298,6 +303,34 @@ export const api = {
     return invoke<void>('ensure_firewall_rule');
   },
 
+  async checkForUpdate(): Promise<UpdateInfo> {
+    if (!isTauriRuntime()) {
+      return {
+        available: false,
+        current_version: '0.1.0',
+        latest_version: '0.1.0',
+        notes: null,
+        pub_date: null,
+        download_url: null,
+        silent_supported: false,
+      };
+    }
+    return invoke<UpdateInfo>('check_for_update');
+  },
+
+  async installUpdate(expectedVersion?: string | null): Promise<UpdateInstallResult> {
+    if (!isTauriRuntime()) {
+      return {
+        version: expectedVersion ?? '0.1.0',
+        silent: false,
+        installer_pid: null,
+      };
+    }
+    return invoke<UpdateInstallResult>('install_update', {
+      expectedVersion: expectedVersion ?? null,
+    });
+  },
+
   async subscribeEvents(handlers: {
     onEngineState: (status: EngineStatus) => void;
     onConnectionsBatch: (batch: ConnEvent[]) => void;
@@ -308,6 +341,7 @@ export const api = {
       service_connected: boolean;
       service_mode: ServiceMode | null;
     }) => void;
+    onUpdateProgress?: (progress: UpdateProgress) => void;
   }): Promise<() => void> {
     if (!isTauriRuntime()) return () => {};
     const unlisteners: UnlistenFn[] = await Promise.all([
@@ -323,6 +357,9 @@ export const api = {
       listen<{ service_connected: boolean; service_mode: ServiceMode | null }>(
         'easy-proxy://service-status',
         (e) => handlers.onServiceStatus?.(e.payload),
+      ),
+      listen<UpdateProgress>('easy-proxy://update-progress', (e) =>
+        handlers.onUpdateProgress?.(e.payload),
       ),
     ]);
     return () => {

@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   CheckCircle2,
+  Download,
   FolderOpen,
   Loader2,
   RotateCcw,
@@ -11,7 +13,44 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/useAppStore';
-import { formatCommandError } from '../utils/format';
+import type { UpdateProgress } from '../types';
+import { formatBytes, formatCommandError } from '../utils/format';
+
+function describeUpdateProgress(
+  progress: UpdateProgress | null,
+  t: ReturnType<typeof useTranslation>['t'],
+): { label: string; pct: number | null } {
+  if (!progress) {
+    return { label: t('updates.phaseChecking'), pct: null };
+  }
+  if (progress.phase === 'downloading') {
+    const pct =
+      progress.total_bytes && progress.total_bytes > 0
+        ? Math.min(100, Math.round((progress.downloaded_bytes / progress.total_bytes) * 100))
+        : null;
+    const label =
+      pct !== null && progress.total_bytes
+        ? t('updates.phaseDownloadingPct', {
+            pct,
+            downloaded: formatBytes(progress.downloaded_bytes),
+            total: formatBytes(progress.total_bytes),
+          })
+        : t('updates.phaseDownloadingBytes', {
+            downloaded: formatBytes(progress.downloaded_bytes),
+          });
+    return { label, pct };
+  }
+  if (progress.phase === 'verifying') {
+    return { label: t('updates.phaseVerifying'), pct: 100 };
+  }
+  if (progress.phase === 'staging') {
+    return { label: t('updates.phaseStaging'), pct: 100 };
+  }
+  if (progress.phase === 'launching_installer') {
+    return { label: t('updates.phaseLaunching'), pct: 100 };
+  }
+  return { label: t('updates.phaseChecking'), pct: null };
+}
 
 export function Banners() {
   const { t } = useTranslation();
@@ -26,13 +65,23 @@ export function Banners() {
   const startEngine = useAppStore((s) => s.startEngine);
   const openLogsFolder = useAppStore((s) => s.openLogsFolder);
   const ensureFirewallRule = useAppStore((s) => s.ensureFirewallRule);
+  const updateInfo = useAppStore((s) => s.updateInfo);
+  const installingUpdate = useAppStore((s) => s.installingUpdate);
+  const updateProgress = useAppStore((s) => s.updateProgress);
+  const updateError = useAppStore((s) => s.updateError);
+  const updateBannerDismissed = useAppStore((s) => s.updateBannerDismissed);
+  const installUpdate = useAppStore((s) => s.installUpdate);
+  const dismissUpdateBanner = useAppStore((s) => s.dismissUpdateBanner);
 
   const [firewallBusy, setFirewallBusy] = useState(false);
   const [firewallError, setFirewallError] = useState<string | null>(null);
   const [logsError, setLogsError] = useState<string | null>(null);
 
   const canControlEngine = elevated || serviceConnected;
-  if (canControlEngine && banners.length === 0) return null;
+  const showUpdateBanner = Boolean(updateInfo?.available && !updateBannerDismissed);
+  if (canControlEngine && banners.length === 0 && !showUpdateBanner) return null;
+
+  const progressMeta = installingUpdate ? describeUpdateProgress(updateProgress, t) : null;
 
   const handleAllowFirewall = async () => {
     setFirewallBusy(true);
@@ -57,6 +106,92 @@ export function Banners() {
 
   return (
     <div className="flex shrink-0 flex-col gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+      {showUpdateBanner && updateInfo && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-950 dark:border-blue-800/80 dark:bg-blue-950/50 dark:text-blue-100"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <ArrowUpCircle className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold">
+                  {t('updates.bannerTitle', {
+                    version: updateInfo.latest_version ?? '',
+                  })}
+                </span>
+                <span
+                  dir="ltr"
+                  className="rounded-md bg-blue-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-800 dark:bg-blue-900/70 dark:text-blue-200"
+                >
+                  v{updateInfo.current_version} → v{updateInfo.latest_version}
+                </span>
+                <span className="rounded-md bg-white/80 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 ring-1 ring-blue-200/80 dark:bg-blue-950/80 dark:text-blue-300 dark:ring-blue-800">
+                  {updateInfo.silent_supported
+                    ? t('updates.modeSilentBadge')
+                    : t('updates.modeUacBadge')}
+                </span>
+              </div>
+
+              {updateInfo.notes && !installingUpdate && (
+                <div className="line-clamp-2 opacity-90">{updateInfo.notes}</div>
+              )}
+
+              {installingUpdate && progressMeta && (
+                <div className="space-y-1 pt-0.5">
+                  <div className="text-[11px] font-medium opacity-95">{progressMeta.label}</div>
+                  <div className="h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-blue-200/80 dark:bg-blue-900/80">
+                    <div
+                      className={`h-full rounded-full bg-blue-600 transition-all duration-200 dark:bg-blue-400 ${
+                        progressMeta.pct === null ? 'w-1/3 animate-pulse' : ''
+                      }`}
+                      style={
+                        progressMeta.pct !== null ? { width: `${progressMeta.pct}%` } : undefined
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+
+              {updateError && !installingUpdate && (
+                <div className="font-medium text-rose-700 dark:text-rose-300">
+                  {formatCommandError(updateError, t)}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={installingUpdate}
+              onClick={() => void installUpdate().catch(() => {})}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+            >
+              {installingUpdate ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {installingUpdate ? t('updates.installingBtn') : t('updates.installNowBtn')}
+              </span>
+            </button>
+
+            {!installingUpdate && (
+              <button
+                type="button"
+                onClick={() => dismissUpdateBanner()}
+                aria-label={t('actions.dismiss')}
+                className="rounded p-1 opacity-70 transition hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {!canControlEngine && (
         <div
           role="alert"

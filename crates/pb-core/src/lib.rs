@@ -14,7 +14,7 @@ pub use config::{
 };
 pub use events::{
     ConnEvent, ConnState, EngineStatus, Event, EventSink, ProxyHealth, ProxyHealthState,
-    StatsSnapshot,
+    StatsSnapshot, UpdatePhase, UpdateProgress,
 };
 pub use flow::{ClientFlowKey, FlowEntry, FlowState, FlowTable, RelayPeerKey};
 pub use intercept::{Decider, Decision, InterceptCtx, InterceptHandle, Interceptor, NewConn};

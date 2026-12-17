@@ -14,7 +14,7 @@ use chrono::Utc;
 use dashmap::DashMap;
 use pb_core::{
     AppChildGroup, Config, EngineStatus, Event, EventSink, Interceptor, ProcessTracker, Proxy,
-    ProxyHealth, ProxyHealthState,
+    ProxyHealth, ProxyHealthState, UpdatePhase, UpdateProgress,
 };
 use pb_procinfo::{find_local_tcp_listener_pids, is_elevated, ProcessMonitor};
 use pb_proxy::{test_proxy as run_proxy_health_check, ProxyCredentials, ProxyEndpoint};
@@ -29,6 +29,7 @@ use crate::credentials::KeyringCredentials;
 
 const SERVICE_CONNECT_STARTUP_TIMEOUT: Duration = Duration::from_millis(400);
 const LOCAL_HEALTH_TIMEOUT: Duration = Duration::from_secs(10);
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveServiceMode {
@@ -114,8 +115,8 @@ impl AppState {
 
         #[cfg(windows)]
         {
-            let attached = tauri::async_runtime::block_on(async {
-                match pb_service::PipeClient::connect(
+            tauri::async_runtime::block_on(async {
+                let attached = match pb_service::PipeClient::connect(
                     pb_service::DEFAULT_PIPE_NAME,
                     SERVICE_CONNECT_STARTUP_TIMEOUT,
                 )
@@ -136,21 +137,23 @@ impl AppState {
                         }
                     },
                     Err(_) => false,
+                };
+
+                if !attached && is_elevated() {
+                    if let Err(err) = state.ensure_in_process_engine() {
+                        warn!("failed to initialize elevated in-process engine fallback: {err:#}");
+                    }
                 }
             });
-
-            if !attached && is_elevated() {
-                if let Err(err) = state.ensure_in_process_engine() {
-                    warn!("failed to initialize elevated in-process engine fallback: {err:#}");
-                }
-            }
         }
 
         #[cfg(not(windows))]
         if is_elevated() {
-            if let Err(err) = state.ensure_in_process_engine() {
-                warn!("failed to initialize elevated in-process engine fallback: {err:#}");
-            }
+            tauri::async_runtime::block_on(async {
+                if let Err(err) = state.ensure_in_process_engine() {
+                    warn!("failed to initialize elevated in-process engine fallback: {err:#}");
+                }
+            });
         }
 
         Ok(state)
@@ -375,16 +378,27 @@ impl AppState {
     }
 
     fn ensure_in_process_engine(self: &Arc<Self>) -> Result<Arc<InProcessEngine>> {
+        self.ensure_in_process_engine_with_monitor(true)
+    }
+
+    fn ensure_in_process_engine_with_monitor(
+        self: &Arc<Self>,
+        enable_monitor: bool,
+    ) -> Result<Arc<InProcessEngine>> {
         if let Some(existing) = self.in_process_engine() {
             return Ok(existing);
         }
 
-        let monitor = match ProcessMonitor::start(Arc::clone(&self.tracker)) {
-            Ok(mon) => Some(Arc::new(mon)),
-            Err(err) => {
-                warn!("ProcessMonitor failed to start: {err}");
-                None
+        let monitor = if enable_monitor {
+            match ProcessMonitor::start(Arc::clone(&self.tracker)) {
+                Ok(mon) => Some(Arc::new(mon)),
+                Err(err) => {
+                    warn!("ProcessMonitor failed to start: {err}");
+                    None
+                }
             }
+        } else {
+            None
         };
 
         let interceptor: Arc<dyn Interceptor> = build_platform_interceptor(
@@ -403,7 +417,7 @@ impl AppState {
 
         let mut rx = engine.subscribe();
         let weak_state = Arc::downgrade(self);
-        let forwarder_task = tokio::spawn(async move {
+        let forwarder_task = spawn_background(async move {
             loop {
                 match rx.recv().await {
                     Ok(ev) => {
@@ -428,12 +442,15 @@ impl AppState {
             loop_guard_task: AsyncMutex::new(None),
         });
 
-        let mut guard = self.in_process.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = guard.as_ref() {
-            holder.forwarder_task.abort();
-            return Ok(Arc::clone(existing));
+        {
+            let mut guard = self.in_process.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard.as_ref() {
+                holder.forwarder_task.abort();
+                return Ok(Arc::clone(existing));
+            }
+            *guard = Some(Arc::clone(&holder));
         }
-        *guard = Some(Arc::clone(&holder));
+
         let _ = self
             .service_status_tx
             .send((self.is_service_connected(), self.service_mode_string()));
@@ -825,6 +842,149 @@ impl AppState {
         ))
     }
 
+    pub async fn check_for_update(&self) -> Result<pb_service::UpdateInfo, CommandError> {
+        #[cfg(windows)]
+        if let Some((conn_id, client, _mode)) = self.active_pipe() {
+            match client.check_for_update(APP_VERSION.to_string()).await {
+                Ok(info) => return Ok(info),
+                Err(pb_service::ClientError::Rpc(ref rpc)) if rpc.code == "INVALID_FRAME" => {
+                    // Connected to an older EasyProxyService build that predates updater RPCs.
+                    warn!("connected EasyProxyService does not support CheckForUpdate RPC yet; falling back to local check");
+                }
+                Err(err) => {
+                    if is_disconnect_client_error(&err) {
+                        self.handle_service_disconnected(conn_id);
+                    } else {
+                        return Err(map_client_error(err));
+                    }
+                }
+            }
+        }
+
+        pb_service::updater::check_for_update(APP_VERSION, is_elevated())
+            .await
+            .map_err(|e| CommandError::new(e.code(), e.to_string()))
+    }
+
+    #[cfg(windows)]
+    pub async fn install_update(
+        self: &Arc<Self>,
+        expected_version: Option<String>,
+    ) -> Result<pb_service::UpdateInstallResult, CommandError> {
+        // 1. Preferred path: silent, zero-UAC upgrade executed by connected EasyProxyService/helper.
+        if let Some((conn_id, client, _mode)) = self.active_pipe() {
+            match client
+                .install_update(APP_VERSION.to_string(), expected_version.clone())
+                .await
+            {
+                Ok(res) => {
+                    spawn_user_session_relauncher(res.installer_pid);
+                    return Ok(res);
+                }
+                Err(pb_service::ClientError::Rpc(ref rpc)) if rpc.code == "INVALID_FRAME" => {
+                    warn!("connected EasyProxyService does not support InstallUpdate RPC yet; falling back to local UAC installer");
+                }
+                Err(err) => {
+                    if is_disconnect_client_error(&err) {
+                        self.handle_service_disconnected(conn_id);
+                    }
+                    return Err(map_client_error(err));
+                }
+            }
+        }
+
+        // 2. Local download + strict Minisign verification (emits live progress to UI).
+        let events = self.events.clone();
+        let verified = pb_service::updater::download_and_verify_update(
+            APP_VERSION,
+            expected_version.as_deref(),
+            move |progress| events.emit(Event::UpdateProgress(progress)),
+        )
+        .await
+        .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+
+        let version = verified.version.clone();
+        let total_bytes = verified.bytes.len() as u64;
+        self.events.emit(Event::UpdateProgress(UpdateProgress {
+            phase: UpdatePhase::Staging,
+            version: Some(version.clone()),
+            downloaded_bytes: total_bytes,
+            total_bytes: Some(total_bytes),
+        }));
+
+        if is_elevated() {
+            // Running elevated in-process: stage into SYSTEM/Admin-locked directory and run silently without extra UAC.
+            let stage_ver = version.clone();
+            let stage_bytes = verified.bytes;
+            let staged_path = tokio::task::spawn_blocking(move || {
+                pb_service::updater::stage_verified_installer_privileged(&stage_ver, &stage_bytes)
+            })
+            .await
+            .map_err(|e| CommandError::new("UPDATE_STAGE_FAILED", e.to_string()))?
+            .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+
+            if let Err(err) = self.stop_engine().await {
+                warn!(error = %err, "failed to stop in-process engine before update; proceeding");
+            }
+
+            self.events.emit(Event::UpdateProgress(UpdateProgress {
+                phase: UpdatePhase::LaunchingInstaller,
+                version: Some(version.clone()),
+                downloaded_bytes: total_bytes,
+                total_bytes: Some(total_bytes),
+            }));
+
+            let pid = tokio::task::spawn_blocking(move || {
+                pb_service::updater::launch_staged_installer_silent(&staged_path)
+            })
+            .await
+            .map_err(|e| CommandError::new("UPDATE_INSTALL_FAILED", e.to_string()))?
+            .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+
+            spawn_user_session_relauncher(Some(pid));
+            return Ok(pb_service::UpdateInstallResult {
+                version,
+                silent: true,
+                installer_pid: Some(pid),
+            });
+        }
+
+        // 3. Fallback when non-elevated and no capable service is connected: single UAC prompt with `/S /UPDATE /R`.
+        let stage_ver = version.clone();
+        let stage_bytes = verified.bytes;
+        let staged_path = tokio::task::spawn_blocking(move || {
+            pb_service::updater::stage_verified_installer_user(&stage_ver, &stage_bytes)
+        })
+        .await
+        .map_err(|e| CommandError::new("UPDATE_STAGE_FAILED", e.to_string()))?
+        .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+
+        self.events.emit(Event::UpdateProgress(UpdateProgress {
+            phase: UpdatePhase::LaunchingInstaller,
+            version: Some(version.clone()),
+            downloaded_bytes: total_bytes,
+            total_bytes: Some(total_bytes),
+        }));
+
+        crate::commands::launch_elevated_with_args(&staged_path, Some("/S /UPDATE /R"), true)?;
+        Ok(pb_service::UpdateInstallResult {
+            version,
+            silent: false,
+            installer_pid: None,
+        })
+    }
+
+    #[cfg(not(windows))]
+    pub async fn install_update(
+        self: &Arc<Self>,
+        _expected_version: Option<String>,
+    ) -> Result<pb_service::UpdateInstallResult, CommandError> {
+        Err(CommandError::new(
+            "UNSUPPORTED_OS",
+            "Automatic installer upgrades are only supported on Windows.",
+        ))
+    }
+
     /// Cleanly tears down engine / helper process on application exit (idempotent).
     pub async fn shutdown_on_exit(&self) {
         let mut done = self.shutdown_done.lock().await;
@@ -925,6 +1085,63 @@ fn build_proxy_endpoint(
         host: proxy.host.trim().to_string(),
         port: proxy.port,
         credentials: creds,
+    }
+}
+
+#[cfg(windows)]
+fn spawn_user_session_relauncher(installer_pid: Option<u32>) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
+
+    let Ok(exe_path) = crate::sysutil::current_exe_clean() else {
+        return;
+    };
+    let escaped_exe = exe_path.replace('\'', "''");
+    let wait_snippet = match installer_pid {
+        Some(pid) => format!(
+            "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.WaitForExit(120000) | Out-Null }}"
+        ),
+        None => "Start-Sleep -Seconds 5".to_string(),
+    };
+    let script = format!(
+        "{wait_snippet}; Start-Sleep -Milliseconds 1200; if (Test-Path -LiteralPath '{escaped_exe}') {{ Start-Process -FilePath '{escaped_exe}' }}"
+    );
+
+    let sys_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let ps_exe = sys_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+
+    let mut cmd = Command::new(ps_exe);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        &script,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .creation_flags(CREATE_NO_WINDOW.0 | DETACHED_PROCESS.0);
+    if let Err(err) = cmd.spawn() {
+        warn!("failed to spawn post-update GUI relauncher: {err}");
+    }
+}
+
+fn spawn_background<F>(fut: F) -> JoinHandle<()>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.spawn(fut),
+        Err(_) => tauri::async_runtime::handle().inner().spawn(fut),
     }
 }
 
@@ -1248,6 +1465,43 @@ mod tests {
         assert!(!state.is_service_connected());
         assert_eq!(state.status(), EngineStatus::Stopped);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_in_process_engine_succeeds_outside_tokio_runtime() {
+        let dir = std::env::temp_dir().join(format!("approute_sync_init_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.json");
+        let cfg = Config::default();
+        cfg.save_atomic(&config_path).unwrap();
+
+        let (service_status_tx, _) = watch::channel((false, None));
+        let state = Arc::new(AppState {
+            config_path,
+            recovery_notice: None,
+            credentials: Arc::new(KeyringCredentials),
+            shared_config: Arc::new(ArcSwap::from_pointee(cfg)),
+            tracker: Arc::new(ProcessTracker::new()),
+            proxy_health: Arc::new(DashMap::new()),
+            events: EventSink::new(64),
+            cached_status: Mutex::new(EngineStatus::Stopped),
+            #[cfg(windows)]
+            service_conn: Mutex::new(None),
+            #[cfg(windows)]
+            next_conn_id: AtomicU64::new(1),
+            service_status_tx,
+            in_process: Mutex::new(None),
+            health_notify: Arc::new(Notify::new()),
+            config_write_lock: AsyncMutex::new(()),
+            exiting: AtomicBool::new(false),
+            shutdown_done: AsyncMutex::new(false),
+        });
+
+        let holder = state
+            .ensure_in_process_engine_with_monitor(false)
+            .expect("ensure_in_process_engine_with_monitor should not panic outside tokio runtime");
+        holder.forwarder_task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

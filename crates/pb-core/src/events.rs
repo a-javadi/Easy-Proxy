@@ -83,6 +83,24 @@ pub struct StatsSnapshot {
     pub total_bytes_down: u64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase {
+    Checking,
+    Downloading,
+    Verifying,
+    Staging,
+    LaunchingInstaller,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateProgress {
+    pub phase: UpdatePhase,
+    pub version: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum Event {
@@ -90,6 +108,7 @@ pub enum Event {
     Connection(ConnEvent),
     Stats(StatsSnapshot),
     ProxyHealth { id: Uuid, health: ProxyHealth },
+    UpdateProgress(UpdateProgress),
     Warning(String),
 }
 

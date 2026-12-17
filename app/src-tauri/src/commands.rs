@@ -88,6 +88,7 @@ fn classify_error_code(msg: &str) -> String {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BootstrapInfo {
+    pub app_version: String,
     pub config: Config,
     pub status: EngineStatus,
     pub elevated: bool,
@@ -247,6 +248,7 @@ async fn build_bootstrap_info(state: &AppState) -> Result<BootstrapInfo, Command
         .await
         .unwrap_or(false);
     Ok(BootstrapInfo {
+        app_version: crate::state::APP_VERSION.to_string(),
         config: (*state.current_config()).clone(),
         status: state.status(),
         elevated: is_elevated(),
@@ -827,6 +829,27 @@ pub fn restart_as_admin(app: tauri::AppHandle) -> Result<(), CommandError> {
 }
 
 #[tauri::command]
+pub async fn check_for_update(
+    state: State<'_, Arc<AppState>>,
+) -> Result<pb_service::UpdateInfo, CommandError> {
+    state.check_for_update().await
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    expected_version: Option<String>,
+) -> Result<pb_service::UpdateInstallResult, CommandError> {
+    let result = state.install_update(expected_version).await?;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        app.exit(0);
+    });
+    Ok(result)
+}
+
+#[tauri::command]
 pub fn get_logs_dir() -> String {
     crate::logging::resolve_logs_dir().display().to_string()
 }
@@ -1153,7 +1176,7 @@ fn find_service_binary() -> Result<PathBuf, CommandError> {
 }
 
 #[cfg(windows)]
-fn launch_elevated_with_args(
+pub(crate) fn launch_elevated_with_args(
     exe: &Path,
     args: Option<&str>,
     hidden: bool,
@@ -1216,7 +1239,7 @@ fn launch_elevated_with_args(
 }
 
 #[cfg(not(windows))]
-fn launch_elevated_with_args(
+pub(crate) fn launch_elevated_with_args(
     _exe: &Path,
     _args: Option<&str>,
     _hidden: bool,
@@ -1238,6 +1261,7 @@ mod tests {
         proxy_health.insert(proxy_id, ProxyHealth::unknown());
 
         let info = BootstrapInfo {
+            app_version: crate::state::APP_VERSION.to_string(),
             config: Config::default(),
             status: EngineStatus::Stopped,
             elevated: false,

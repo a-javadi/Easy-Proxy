@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpCircle,
   CheckCircle2,
   Download,
   FolderOpen,
   Info,
   Loader2,
+  RefreshCw,
+  ShieldCheck,
   Upload,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -16,7 +19,7 @@ import type {
   Ipv6Policy,
   Target,
 } from '../types';
-import { formatCommandError } from '../utils/format';
+import { formatBytes, formatCommandError } from '../utils/format';
 import { Modal } from './Modal';
 import { TargetSelect } from './TargetSelect';
 
@@ -35,6 +38,9 @@ type FeedbackNotice = {
 export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
+  const appVersion = useAppStore((s) => s.appVersion);
+  const serviceConnected = useAppStore((s) => s.serviceConnected);
+  const elevated = useAppStore((s) => s.elevated);
   const proxyHealth = useAppStore((s) => s.proxyHealth);
   const configPath = useAppStore((s) => s.configPath);
   const logsDir = useAppStore((s) => s.logsDir);
@@ -44,11 +50,19 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const openLogsFolder = useAppStore((s) => s.openLogsFolder);
   const exportConfigDialog = useAppStore((s) => s.exportConfigDialog);
   const importConfigDialog = useAppStore((s) => s.importConfigDialog);
+  const updateInfo = useAppStore((s) => s.updateInfo);
+  const checkingUpdate = useAppStore((s) => s.checkingUpdate);
+  const installingUpdate = useAppStore((s) => s.installingUpdate);
+  const updateProgress = useAppStore((s) => s.updateProgress);
+  const updateError = useAppStore((s) => s.updateError);
+  const checkForUpdate = useAppStore((s) => s.checkForUpdate);
+  const installUpdate = useAppStore((s) => s.installUpdate);
 
   const [language, setLanguage] = useState('system');
   const [theme, setTheme] = useState('system');
   const [startOnLaunch, setStartOnLaunch] = useState(false);
   const [minimizeToTray, setMinimizeToTray] = useState(true);
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);
   const [healthCheckInterval, setHealthCheckInterval] = useState(60);
   const [defaultTarget, setDefaultTarget] = useState<Target>({ type: 'direct' });
   const [proxyLan, setProxyLan] = useState(false);
@@ -73,6 +87,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     setTheme(s.theme);
     setStartOnLaunch(s.start_engine_on_launch);
     setMinimizeToTray(s.minimize_to_tray ?? true);
+    setAutoCheckUpdates(s.auto_check_updates ?? true);
     setHealthCheckInterval(s.health_check_interval_secs ?? 60);
     setDefaultTarget(s.default_target ?? { type: 'direct' });
     setProxyLan(s.proxy_lan);
@@ -166,6 +181,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
         theme,
         start_engine_on_launch: startOnLaunch,
         minimize_to_tray: minimizeToTray,
+        auto_check_updates: autoCheckUpdates,
         health_check_interval_secs: healthCheckInterval,
         default_target: defaultTarget,
         proxy_lan: proxyLan,
@@ -298,7 +314,183 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
               />
               <span>{t('settings.minimizeToTray')}</span>
             </label>
+
+            <label className="flex cursor-pointer items-center gap-2.5 text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={autoCheckUpdates}
+                onChange={(e) => setAutoCheckUpdates(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-blue-600"
+              />
+              <span>{t('settings.autoCheckUpdates')}</span>
+            </label>
           </div>
+        </section>
+
+        {/* Updates */}
+        <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="font-semibold text-slate-900 dark:text-slate-100">
+                {t('updates.sectionTitle')}
+              </h3>
+              <span
+                dir="ltr"
+                className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+              >
+                v{appVersion}
+              </span>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>
+                {updateInfo
+                  ? updateInfo.silent_supported
+                    ? t('updates.modeSilentBadge')
+                    : t('updates.modeUacBadge')
+                  : serviceConnected || elevated
+                    ? t('updates.modeSilentBadge')
+                    : t('updates.modeUacBadge')}
+              </span>
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingUpdate || installingUpdate}
+              onClick={() => void checkForUpdate(false).catch(() => {})}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              {checkingUpdate ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {checkingUpdate ? t('updates.checkingBtn') : t('updates.checkNowBtn')}
+              </span>
+            </button>
+
+            {updateInfo?.available && (
+              <button
+                type="button"
+                disabled={installingUpdate}
+                onClick={() => void installUpdate().catch(() => {})}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+              >
+                {installingUpdate ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ArrowUpCircle className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {installingUpdate
+                    ? t('updates.installingBtn')
+                    : t('updates.installVersionBtn', {
+                        version: updateInfo.latest_version ?? '',
+                      })}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {installingUpdate && updateProgress && (
+            <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/80 px-3 py-2 text-[11px] text-blue-900 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-200">
+              <div className="font-medium">
+                {updateProgress.phase === 'downloading'
+                  ? updateProgress.total_bytes && updateProgress.total_bytes > 0
+                    ? t('updates.phaseDownloadingPct', {
+                        pct: Math.min(
+                          100,
+                          Math.round(
+                            (updateProgress.downloaded_bytes / updateProgress.total_bytes) * 100,
+                          ),
+                        ),
+                        downloaded: formatBytes(updateProgress.downloaded_bytes),
+                        total: formatBytes(updateProgress.total_bytes),
+                      })
+                    : t('updates.phaseDownloadingBytes', {
+                        downloaded: formatBytes(updateProgress.downloaded_bytes),
+                      })
+                  : updateProgress.phase === 'verifying'
+                    ? t('updates.phaseVerifying')
+                    : updateProgress.phase === 'staging'
+                      ? t('updates.phaseStaging')
+                      : updateProgress.phase === 'launching_installer'
+                        ? t('updates.phaseLaunching')
+                        : t('updates.phaseChecking')}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-200/80 dark:bg-blue-900/80">
+                <div
+                  className={`h-full rounded-full bg-blue-600 transition-all duration-200 dark:bg-blue-400 ${
+                    updateProgress.phase === 'downloading' && !updateProgress.total_bytes
+                      ? 'w-1/3 animate-pulse'
+                      : ''
+                  }`}
+                  style={
+                    updateProgress.phase === 'downloading' &&
+                    updateProgress.total_bytes &&
+                    updateProgress.total_bytes > 0
+                      ? {
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (updateProgress.downloaded_bytes / updateProgress.total_bytes) * 100,
+                            ),
+                          )}%`,
+                        }
+                      : updateProgress.phase !== 'checking' && updateProgress.phase !== 'downloading'
+                        ? { width: '100%' }
+                        : undefined
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {updateInfo && !installingUpdate && (
+            <div
+              role="status"
+              className={`rounded-xl border px-3 py-2 text-[11px] ${
+                updateInfo.available
+                  ? 'border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-200'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300'
+              }`}
+            >
+              {updateInfo.available ? (
+                <div className="space-y-1">
+                  <div className="font-semibold">
+                    {t('updates.availableStatus', {
+                      version: updateInfo.latest_version ?? '',
+                    })}
+                  </div>
+                  {updateInfo.notes && (
+                    <div className="whitespace-pre-line opacity-90">{updateInfo.notes}</div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {t('updates.upToDateStatus', {
+                      version: updateInfo.current_version,
+                    })}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {updateError && !installingUpdate && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{formatCommandError(updateError, t)}</span>
+            </div>
+          )}
         </section>
 
         {/* Routing & Protection */}

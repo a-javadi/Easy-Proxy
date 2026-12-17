@@ -16,15 +16,19 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 arc-swap.workspace = true
+base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
 dashmap.workspace = true
 directories.workspace = true
+minisign-verify.workspace = true
 pb-core = { path = "../pb-core" }
 pb-intercept = { path = "../pb-intercept" }
 pb-procinfo = { path = "../pb-procinfo" }
 pb-proxy = { path = "../pb-proxy" }
 pb-relay = { path = "../pb-relay" }
+reqwest.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -32,6 +36,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 

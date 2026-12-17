@@ -972,6 +972,46 @@ mod win {
             }
         }
 
+        pub async fn check_for_update(
+            &self,
+            current_version: String,
+        ) -> Result<crate::updater::UpdateInfo, ClientError> {
+            match self
+                .call_with_timeout(
+                    RpcMethod::CheckForUpdate { current_version },
+                    Duration::from_secs(30),
+                )
+                .await?
+            {
+                RpcValue::UpdateInfo(info) => Ok(info),
+                _ => Err(ClientError::UnexpectedResponse {
+                    op: "check_for_update",
+                }),
+            }
+        }
+
+        pub async fn install_update(
+            &self,
+            current_version: String,
+            expected_version: Option<String>,
+        ) -> Result<crate::updater::UpdateInstallResult, ClientError> {
+            match self
+                .call_with_timeout(
+                    RpcMethod::InstallUpdate {
+                        current_version,
+                        expected_version,
+                    },
+                    Duration::from_secs(600),
+                )
+                .await?
+            {
+                RpcValue::UpdateInstall(res) => Ok(res),
+                _ => Err(ClientError::UnexpectedResponse {
+                    op: "install_update",
+                }),
+            }
+        }
+
         pub async fn shutdown(&self) -> Result<(), ClientError> {
             match self.call(RpcMethod::Shutdown).await? {
                 RpcValue::Ok => Ok(()),
@@ -992,6 +1032,8 @@ mod win {
             RpcMethod::TestProxyDraft { .. } => "test_proxy_draft",
             RpcMethod::GetChildrenTree { .. } => "get_children_tree",
             RpcMethod::EnsureFirewallRule { .. } => "ensure_firewall_rule",
+            RpcMethod::CheckForUpdate { .. } => "check_for_update",
+            RpcMethod::InstallUpdate { .. } => "install_update",
             RpcMethod::Shutdown => "shutdown",
         }
     }

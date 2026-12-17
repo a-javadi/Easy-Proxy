@@ -11,7 +11,7 @@ use chrono::Utc;
 use dashmap::DashMap;
 use pb_core::{
     clean_exe_path, normalize_exe_path, Config, ConfigError, Event, EventSink, Interceptor,
-    ProcessTracker, Proxy, ProxyHealth, ProxyHealthState,
+    ProcessTracker, Proxy, ProxyHealth, ProxyHealthState, UpdatePhase, UpdateProgress,
 };
 use pb_intercept::MockInterceptor;
 use pb_procinfo::{find_local_tcp_listener_pids, is_elevated, ProcessMonitor};
@@ -361,6 +361,81 @@ impl ServiceRuntime {
                     .await
                     .map_err(|e| RpcError::new("FIREWALL_RULE_FAILED", e.to_string()))??;
                 Ok(RpcValue::Ok)
+            }
+            RpcMethod::CheckForUpdate { current_version } => {
+                let info = crate::updater::check_for_update(&current_version, is_elevated())
+                    .await
+                    .map_err(|e| RpcError::new(e.code(), e.to_string()))?;
+                Ok(RpcValue::UpdateInfo(info))
+            }
+            RpcMethod::InstallUpdate {
+                current_version,
+                expected_version,
+            } => {
+                if self.requires_elevation && !is_elevated() {
+                    return Err(RpcError::new(
+                        "NOT_ELEVATED",
+                        "Administrator privileges are required to install silent updates.",
+                    ));
+                }
+                let _op = self.op_lock.lock().await;
+                let events = self.events.clone();
+                let verified = crate::updater::download_and_verify_update(
+                    &current_version,
+                    expected_version.as_deref(),
+                    move |progress| events.emit(Event::UpdateProgress(progress)),
+                )
+                .await
+                .map_err(|e| RpcError::new(e.code(), e.to_string()))?;
+
+                let version = verified.version.clone();
+                let total_bytes = verified.bytes.len() as u64;
+                self.events.emit(Event::UpdateProgress(UpdateProgress {
+                    phase: UpdatePhase::Staging,
+                    version: Some(version.clone()),
+                    downloaded_bytes: total_bytes,
+                    total_bytes: Some(total_bytes),
+                }));
+
+                let stage_version = version.clone();
+                let stage_bytes = verified.bytes;
+                let staged_path = tokio::task::spawn_blocking(move || {
+                    crate::updater::stage_verified_installer_privileged(
+                        &stage_version,
+                        &stage_bytes,
+                    )
+                })
+                .await
+                .map_err(|e| RpcError::new("UPDATE_STAGE_FAILED", e.to_string()))?
+                .map_err(|e| RpcError::new(e.code(), e.to_string()))?;
+
+                // Stop interception cleanly and wipe in-memory secrets before handing off to NSIS.
+                if let Err(err) = self.stop_engine_locked().await {
+                    warn!(error = %err, "failed to stop engine cleanly before update; proceeding");
+                }
+                self.credentials.clear();
+
+                self.events.emit(Event::UpdateProgress(UpdateProgress {
+                    phase: UpdatePhase::LaunchingInstaller,
+                    version: Some(version.clone()),
+                    downloaded_bytes: total_bytes,
+                    total_bytes: Some(total_bytes),
+                }));
+
+                let pid = tokio::task::spawn_blocking(move || {
+                    crate::updater::launch_staged_installer_silent(&staged_path)
+                })
+                .await
+                .map_err(|e| RpcError::new("UPDATE_INSTALL_FAILED", e.to_string()))?
+                .map_err(|e| RpcError::new(e.code(), e.to_string()))?;
+
+                Ok(RpcValue::UpdateInstall(
+                    crate::updater::UpdateInstallResult {
+                        version,
+                        silent: true,
+                        installer_pid: Some(pid),
+                    },
+                ))
             }
             RpcMethod::Shutdown => {
                 self.shutdown().await?;

@@ -50,6 +50,9 @@ fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>, tray: Arc<Tra
                                 "health": health,
                             }));
                         }
+                        Ok(Event::UpdateProgress(progress)) => {
+                            let _ = app.emit("easy-proxy://update-progress", progress);
+                        }
                         Ok(Event::Warning(msg)) => {
                             let _ = app.emit("easy-proxy://warning", msg);
                         }
@@ -169,6 +172,8 @@ fn main() {
             commands::check_is_elevated,
             commands::start_privileged_service,
             commands::restart_as_admin,
+            commands::check_for_update,
+            commands::install_update,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
             commands::get_logs_dir,

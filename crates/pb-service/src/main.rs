@@ -61,6 +61,14 @@ struct Cli {
     /// Default log filter level (overridden by `RUST_LOG`).
     #[arg(long, default_value = "info")]
     log_level: String,
+
+    /// Offline verification mode: path to `latest.json` manifest to verify with the compiled-in public key.
+    #[arg(long, requires = "verify_installer")]
+    verify_manifest: Option<PathBuf>,
+
+    /// Offline verification mode: path to the signed NSIS installer `.exe` matching `--verify-manifest`.
+    #[arg(long, requires = "verify_manifest")]
+    verify_installer: Option<PathBuf>,
 }
 
 impl Cli {
@@ -77,6 +85,43 @@ impl Cli {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    if let (Some(manifest_path), Some(installer_path)) = (
+        cli.verify_manifest.as_deref(),
+        cli.verify_installer.as_deref(),
+    ) {
+        let manifest_bytes = std::fs::read(manifest_path)
+            .with_context(|| format!("failed to read manifest {}", manifest_path.display()))?;
+        let manifest: pb_service::updater::ReleaseManifest =
+            serde_json::from_slice(&manifest_bytes)
+                .with_context(|| format!("failed to parse manifest {}", manifest_path.display()))?;
+        let version = pb_service::updater::parse_semver(&manifest.version)?;
+        let asset = manifest
+            .platforms
+            .get(pb_service::updater::WINDOWS_X64_PLATFORM)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "manifest missing `{}` platform entry",
+                    pb_service::updater::WINDOWS_X64_PLATFORM
+                )
+            })?;
+        pb_service::updater::validate_initial_download_url(&asset.url)?;
+        let installer_bytes = std::fs::read(installer_path)
+            .with_context(|| format!("failed to read installer {}", installer_path.display()))?;
+        pb_service::updater::verify_installer_signature_for_version(
+            pb_service::updater::compiled_public_key(),
+            &asset.signature,
+            &installer_bytes,
+            Some(&version),
+        )?;
+        println!(
+            "OK: verified Easy-Proxy v{} ({} bytes) against compiled-in Minisign public key",
+            version,
+            installer_bytes.len()
+        );
+        return Ok(());
+    }
+
     let mode = cli.mode();
     let _log_guard = init_service_logging(mode, &cli.log_level);
 

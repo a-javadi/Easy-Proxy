@@ -56,7 +56,7 @@ pub fn init_logging() -> Option<WorkerGuard> {
                 .map_err(|e| e.to_string())
         });
 
-    match file_setup {
+    let guard = match file_setup {
         Ok(appender) => {
             let (writer, guard) = tracing_appender::non_blocking(appender);
             let file_layer = fmt::layer()
@@ -76,7 +76,32 @@ pub fn init_logging() -> Option<WorkerGuard> {
             tracing::warn!(logs_dir = %logs_dir.display(), "file logging unavailable: {err}");
             None
         }
-    }
+    };
+
+    install_panic_hook();
+    guard
+}
+
+fn install_panic_hook() {
+    static HOOK_ONCE: std::sync::Once = std::sync::Once::new();
+    HOOK_ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let location = info
+                .location()
+                .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+                .unwrap_or_else(|| "<unknown>".to_string());
+            let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "<non-string panic payload>".to_string()
+            };
+            tracing::error!(location = %location, payload = %payload, "application panicked");
+            prev(info);
+        }));
+    });
 }
 
 #[cfg(test)]

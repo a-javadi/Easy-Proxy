@@ -178,6 +178,9 @@ pub struct Settings {
     /// Seconds between background proxy health checks; `0` disables periodic checks.
     #[serde(default = "default_health_check_interval_secs")]
     pub health_check_interval_secs: u32,
+    /// When `true`, Easy-Proxy silently checks GitHub Releases for updates after launch.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for Settings {
@@ -199,6 +202,7 @@ impl Default for Settings {
             test_url: default_test_url(),
             minimize_to_tray: true,
             health_check_interval_secs: default_health_check_interval_secs(),
+            auto_check_updates: true,
         }
     }
 }

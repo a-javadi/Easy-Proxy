@@ -68,6 +68,7 @@ export interface Settings {
   autostart_with_windows: boolean;
   minimize_to_tray?: boolean;
   health_check_interval_secs?: number;
+  auto_check_updates?: boolean;
   language: string;
   theme: string;
   test_url: string;
@@ -131,6 +132,7 @@ export interface StatsSnapshot {
 export type ServiceMode = 'service' | 'helper' | 'in_process';
 
 export interface BootstrapInfo {
+  app_version: string;
   config: Config;
   status: EngineStatus;
   elevated: boolean;
@@ -172,6 +174,36 @@ export interface AppPositionUpdate {
   app_id: string;
   x: number;
   y: number;
+}
+
+export type UpdatePhase =
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'staging'
+  | 'launching_installer';
+
+export interface UpdateProgress {
+  phase: UpdatePhase;
+  version: string | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+}
+
+export interface UpdateInfo {
+  available: boolean;
+  current_version: string;
+  latest_version: string | null;
+  notes: string | null;
+  pub_date: string | null;
+  download_url: string | null;
+  silent_supported: boolean;
+}
+
+export interface UpdateInstallResult {
+  version: string;
+  silent: boolean;
+  installer_pid: number | null;
 }
 
 export interface CommandError {

@@ -359,7 +359,7 @@ async fn run_engine(
                 Ok(Event::ProxyHealth { id, health }) => {
                     info!(proxy_id = %id, ok = health.ok, latency_ms = ?health.latency_ms, "PROXY HEALTH");
                 }
-                Ok(Event::Stats(_)) => {}
+                Ok(Event::Stats(_)) | Ok(Event::UpdateProgress(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     warn!(dropped = n, "event logger lagged");
                 }

@@ -11,6 +11,8 @@ use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use uuid::Uuid;
 
+use crate::updater::{UpdateInfo, UpdateInstallResult};
+
 /// Wire protocol version spoken by `pb-service` and desktop clients.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -126,6 +128,13 @@ pub enum RpcMethod {
     EnsureFirewallRule {
         exe_paths: Vec<String>,
     },
+    CheckForUpdate {
+        current_version: String,
+    },
+    InstallUpdate {
+        current_version: String,
+        expected_version: Option<String>,
+    },
     Shutdown,
 }
 
@@ -200,6 +209,18 @@ impl fmt::Debug for RpcMethod {
                 .debug_struct("EnsureFirewallRule")
                 .field("exe_paths", exe_paths)
                 .finish(),
+            Self::CheckForUpdate { current_version } => f
+                .debug_struct("CheckForUpdate")
+                .field("current_version", current_version)
+                .finish(),
+            Self::InstallUpdate {
+                current_version,
+                expected_version,
+            } => f
+                .debug_struct("InstallUpdate")
+                .field("current_version", current_version)
+                .field("expected_version", expected_version)
+                .finish(),
             Self::Shutdown => f.write_str("Shutdown"),
         }
     }
@@ -215,6 +236,8 @@ pub enum RpcValue {
     ProxyHealth(ProxyHealth),
     ProxyHealthMap(HashMap<Uuid, ProxyHealth>),
     ChildrenTree(Vec<AppChildGroup>),
+    UpdateInfo(UpdateInfo),
+    UpdateInstall(UpdateInstallResult),
 }
 
 /// Response envelope paired with an [`RpcRequest`] by `id`.
@@ -394,6 +417,13 @@ mod tests {
             RpcMethod::EnsureFirewallRule {
                 exe_paths: vec![r"C:\Program Files\Easy-Proxy\easy-proxy-service.exe".into()],
             },
+            RpcMethod::CheckForUpdate {
+                current_version: "0.1.0".into(),
+            },
+            RpcMethod::InstallUpdate {
+                current_version: "0.1.0".into(),
+                expected_version: Some("0.2.0".into()),
+            },
             RpcMethod::Shutdown,
         ];
 
@@ -475,6 +505,26 @@ mod tests {
             },
             RpcResponse {
                 id: 7,
+                result: Ok(RpcValue::UpdateInfo(UpdateInfo {
+                    available: true,
+                    current_version: "0.1.0".into(),
+                    latest_version: Some("0.2.0".into()),
+                    notes: Some("Fixes".into()),
+                    pub_date: Some("2026-12-16T12:00:00Z".into()),
+                    download_url: Some("https://github.com/a-javadi/Easy-Proxy/releases/download/v0.2.0/Easy-Proxy_0.2.0_x64-setup.exe".into()),
+                    silent_supported: true,
+                })),
+            },
+            RpcResponse {
+                id: 8,
+                result: Ok(RpcValue::UpdateInstall(UpdateInstallResult {
+                    version: "0.2.0".into(),
+                    silent: true,
+                    installer_pid: Some(4321),
+                })),
+            },
+            RpcResponse {
+                id: 9,
                 result: Err(RpcError::new("NOT_ELEVATED", "admin required")),
             },
         ];
@@ -508,6 +558,12 @@ mod tests {
                 total_blocked: 1,
                 total_bytes_up: 100,
                 total_bytes_down: 200,
+            }),
+            Event::UpdateProgress(pb_core::UpdateProgress {
+                phase: pb_core::UpdatePhase::Downloading,
+                version: Some("0.2.0".into()),
+                downloaded_bytes: 512 * 1024,
+                total_bytes: Some(6 * 1024 * 1024),
             }),
             Event::ProxyHealth {
                 id: proxy_id,

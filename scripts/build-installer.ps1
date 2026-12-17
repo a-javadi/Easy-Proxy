@@ -32,8 +32,31 @@
     Pass `--ignore-version-mismatches` to Tauri CLI if `@tauri-apps/api` and `tauri`
     minor versions differ.
 
+.PARAMETER Sign
+    Sign the built NSIS installer with Minisign (`tauri signer sign`) and generate
+    `<installer>.sig`, `latest.json`, and `SHA256SUMS.txt` alongside the installer.
+    Signing is also enabled automatically when `TAURI_SIGNING_PRIVATE_KEY` or
+    `TAURI_SIGNING_PRIVATE_KEY_PATH` is set (or `-SigningKeyPath` is passed).
+
+.PARAMETER SigningKeyPath
+    Optional path to the Minisign private key file. Defaults to
+    `$env:TAURI_SIGNING_PRIVATE_KEY_PATH` or `%USERPROFILE%\.easy-proxy\updater.key`
+    when `-Sign` is specified without `TAURI_SIGNING_PRIVATE_KEY`.
+
+.PARAMETER ReleaseTag
+    GitHub release tag used in `latest.json` download URLs (defaults to `v<version>`).
+
+.PARAMETER ReleaseNotes
+    Optional release notes text embedded in `latest.json`.
+
+.PARAMETER GithubRepo
+    GitHub `<owner>/<repo>` used in `latest.json` download URLs (default: `a-javadi/Easy-Proxy`).
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1 -Sign -ReleaseNotes "Bug fixes"
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1 -DryRun
@@ -47,7 +70,17 @@ param(
 
     [switch]$SkipFrontendInstall,
 
-    [switch]$IgnoreVersionMismatches
+    [switch]$IgnoreVersionMismatches,
+
+    [switch]$Sign,
+
+    [string]$SigningKeyPath = "",
+
+    [string]$ReleaseTag = "",
+
+    [string]$ReleaseNotes = "",
+
+    [string]$GithubRepo = "a-javadi/Easy-Proxy"
 )
 
 Set-StrictMode -Version Latest
@@ -446,6 +479,98 @@ Write-Host "`n[PASS] NSIS installer built successfully:" -ForegroundColor Green
 Write-Host "  Path   : $($SetupExe.FullName)"
 Write-Host "  Size   : $SizeMb MB ($($SetupExe.Length) bytes)"
 Write-Host "  SHA256 : $Hash"
+
+$HasEnvKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
+$HasEnvKeyPath = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY_PATH)
+$ShouldSign = $Sign -or $HasEnvKey -or $HasEnvKeyPath -or (-not [string]::IsNullOrWhiteSpace($SigningKeyPath))
+
+if ($ShouldSign) {
+    Write-Step "Signing installer with Minisign and generating latest.json"
+
+    $ResolvedKeyPath = ""
+    if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
+        $ResolvedKeyPath = $SigningKeyPath
+    } elseif ($HasEnvKeyPath) {
+        $ResolvedKeyPath = $env:TAURI_SIGNING_PRIVATE_KEY_PATH
+    } elseif (-not $HasEnvKey) {
+        $DefaultUserKey = Join-Path $env:USERPROFILE ".easy-proxy\updater.key"
+        if (Test-Path -LiteralPath $DefaultUserKey) {
+            $ResolvedKeyPath = $DefaultUserKey
+        }
+    }
+
+    if (-not $HasEnvKey -and ([string]::IsNullOrWhiteSpace($ResolvedKeyPath) -or -not (Test-Path -LiteralPath $ResolvedKeyPath))) {
+        throw "Signing was requested, but neither TAURI_SIGNING_PRIVATE_KEY nor a valid private key file was found (checked -SigningKeyPath, TAURI_SIGNING_PRIVATE_KEY_PATH, and %USERPROFILE%\.easy-proxy\updater.key)."
+    }
+
+    $SignArgs = @("signer", "sign", "--app-version", "$($tauriConf.version)")
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedKeyPath)) {
+        $SignArgs += @("-f", $ResolvedKeyPath)
+    }
+    $SignArgs += $SetupExe.FullName
+
+    if (Test-Path -LiteralPath $LocalTauriCli) {
+        Invoke-Checked -FilePath $LocalTauriCli -Arguments $SignArgs -WorkingDirectory $RepoRoot -Description "tauri signer sign"
+    } elseif ($null -ne $CargoTauriCmd -and ((& $CargoTauriCmd.Source "--version" 2>&1 | Out-String).Trim() -match "(tauri-cli\s+2\.|^2\.)")) {
+        Invoke-Checked -FilePath $ToolPaths["cargo"] -Arguments (@("tauri") + $SignArgs) -WorkingDirectory $RepoRoot -Description "cargo tauri signer sign"
+    } else {
+        Invoke-Checked -FilePath $ToolPaths["npx"] -Arguments (@("--yes", "@tauri-apps/cli@^2") + $SignArgs) -WorkingDirectory $RepoRoot -Description "npx @tauri-apps/cli signer sign"
+    }
+
+    $SigFilePath = "$($SetupExe.FullName).sig"
+    if (-not (Test-Path -LiteralPath $SigFilePath)) {
+        throw "Expected Minisign signature file not found after signing: $SigFilePath"
+    }
+    $SigRawText = [System.IO.File]::ReadAllText($SigFilePath, [System.Text.Encoding]::UTF8).Trim()
+    if ([string]::IsNullOrWhiteSpace($SigRawText)) {
+        throw "Generated signature file is empty: $SigFilePath"
+    }
+    # `tauri signer sign` already writes a base64-encoded minisign signature file; only encode if raw text.
+    $SigBase64 = if ($SigRawText -match "^untrusted comment:") {
+        [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($SigRawText))
+    } else {
+        $SigRawText
+    }
+
+    $EffectiveTag = if ([string]::IsNullOrWhiteSpace($ReleaseTag)) { "v$($tauriConf.version)" } else { $ReleaseTag.Trim() }
+    $DownloadUrl = "https://github.com/$GithubRepo/releases/download/$EffectiveTag/$($SetupExe.Name)"
+    $PubDate = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+
+    $ManifestObj = [ordered]@{
+        version   = [string]$tauriConf.version
+        notes     = if ([string]::IsNullOrWhiteSpace($ReleaseNotes)) { "Easy-Proxy $EffectiveTag" } else { $ReleaseNotes }
+        pub_date  = $PubDate
+        platforms = [ordered]@{
+            "windows-x86_64" = [ordered]@{
+                signature = $SigBase64
+                url       = $DownloadUrl
+            }
+        }
+    }
+    $ManifestJson = $ManifestObj | ConvertTo-Json -Depth 6
+    $LatestJsonPath = Join-Path $NsisOutDir "latest.json"
+    $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($LatestJsonPath, "$ManifestJson`n", $Utf8NoBom)
+
+    $SigHash = (Get-FileHash -LiteralPath $SigFilePath -Algorithm SHA256).Hash
+    $LatestHash = (Get-FileHash -LiteralPath $LatestJsonPath -Algorithm SHA256).Hash
+    $ChecksumsPath = Join-Path $NsisOutDir "SHA256SUMS.txt"
+    $ChecksumLines = @(
+        "$Hash  $($SetupExe.Name)",
+        "$SigHash  $($SetupExe.Name).sig",
+        "$LatestHash  latest.json"
+    ) -join "`n"
+    [System.IO.File]::WriteAllText($ChecksumsPath, "$ChecksumLines`n", $Utf8NoBom)
+
+    Write-Step "Self-verifying signed installer + latest.json with compiled-in public key"
+    Invoke-Checked -FilePath $StagedServiceExe -Arguments @("--verify-manifest", $LatestJsonPath, "--verify-installer", $SetupExe.FullName) -WorkingDirectory $RepoRoot -Description "easy-proxy-service --verify-manifest"
+
+    Write-Host "`n[PASS] Signed release artifacts generated and cryptographically verified:" -ForegroundColor Green
+    Write-Host "  Sig         : $SigFilePath"
+    Write-Host "  latest.json : $LatestJsonPath"
+    Write-Host "  SHA256SUMS  : $ChecksumsPath"
+    Write-Host "  Download URL: $DownloadUrl"
+}
 } finally {
     if ($IsolatedCargoTarget) {
         if ($null -eq $OriginalCargoTargetDir) {

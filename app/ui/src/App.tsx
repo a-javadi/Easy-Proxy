@@ -81,15 +81,23 @@ export function App() {
     [expandedListAppIds, refreshChildTree],
   );
 
-  const handleOpenAddProxy = () => {
+  const handleOpenAddApps = useCallback(() => {
+    setAddAppsOpen(true);
+  }, []);
+
+  const handleOpenAddProxy = useCallback(() => {
     setEditingProxy(null);
     setProxyDialogOpen(true);
-  };
+  }, []);
 
-  const handleEditProxy = (proxy: Proxy) => {
+  const handleEditProxy = useCallback((proxy: Proxy) => {
     setEditingProxy(proxy);
     setProxyDialogOpen(true);
-  };
+  }, []);
+
+  const handleDeleteProxy = useCallback((proxy: Proxy) => {
+    setDeletingProxy(proxy);
+  }, []);
 
   if (!initialized) {
     return (
@@ -109,20 +117,20 @@ export function App() {
 
       {viewMode === 'canvas' ? (
         <CanvasView
-          onOpenAddApps={() => setAddAppsOpen(true)}
+          onOpenAddApps={handleOpenAddApps}
           onOpenAddProxy={handleOpenAddProxy}
           onEditProxy={handleEditProxy}
-          onDeleteProxy={(proxy) => setDeletingProxy(proxy)}
+          onDeleteProxy={handleDeleteProxy}
           onOpenChildren={handleOpenChildrenModal}
         />
       ) : (
         <ListView
           expandedAppIds={expandedListAppIds}
           onToggleExpandApp={handleToggleExpandApp}
-          onOpenAddApps={() => setAddAppsOpen(true)}
+          onOpenAddApps={handleOpenAddApps}
           onOpenAddProxy={handleOpenAddProxy}
           onEditProxy={handleEditProxy}
-          onDeleteProxy={(proxy) => setDeletingProxy(proxy)}
+          onDeleteProxy={handleDeleteProxy}
         />
       )}
 

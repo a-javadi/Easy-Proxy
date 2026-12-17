@@ -14,7 +14,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-version = "0.1.0"
+version = "0.1.1"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
@@ -29,8 +29,11 @@ ferrisetw = "1.2"
 ipnet = "2"
 keyring = { version = "3", features = ["windows-native"] }
 libloading = "0.8"
+minisign-verify = "0.2"
 png = "0.17"
 proptest = "1"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "http2", "system-proxy"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = "0.5"
