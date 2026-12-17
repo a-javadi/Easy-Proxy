@@ -26,7 +26,9 @@ jobs:
   build-and-release:
     name: Build, Sign & Publish NSIS Installer
     runs-on: windows-latest
-    shell: pwsh
+    defaults:
+      run:
+        shell: pwsh
     env:
       CARGO_TERM_COLOR: always
       WINDIVERT_URL: https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip
@@ -41,13 +43,14 @@ jobs:
         id: meta
         env:
           SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           $tauriConf = Get-Content -LiteralPath "app/src-tauri/tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
           $version = [string]$tauriConf.version
           $tag = if ("${{ github.event_name }}" -eq "push") {
             "${{ github.ref_name }}"
-          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.tag }}")) {
-            "${{ inputs.tag }}"
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $env:INPUT_TAG.Trim()
           } else {
             "v$version"
           }
@@ -86,11 +89,13 @@ jobs:
       - name: Frontend typecheck & lint
         working-directory: app/ui
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm run typecheck
           npm run lint
 
       - name: Rust format, clippy, and unit tests
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
@@ -105,6 +110,16 @@ jobs:
 
           $dllPath = Join-Path $destRoot "WinDivert-2.2.2-A/x64/WinDivert.dll"
           $sysPath = Join-Path $destRoot "WinDivert-2.2.2-A/x64/WinDivert64.sys"
+          if (-not (Test-Path -LiteralPath $dllPath)) {
+            $foundDll = Get-ChildItem -LiteralPath $destRoot -Recurse -Filter "WinDivert.dll" | Where-Object { $_.DirectoryName -match "x64$" } | Select-Object -First 1
+            if ($null -eq $foundDll) { throw "Could not find x64/WinDivert.dll in extracted WinDivert archive." }
+            $wdRoot = Split-Path -Parent $foundDll.DirectoryName
+            $targetWd = Join-Path $destRoot "WinDivert-2.2.2-A"
+            if ($wdRoot -ne (Resolve-Path -LiteralPath $targetWd -ErrorAction SilentlyContinue)) {
+              Move-Item -LiteralPath $wdRoot -Destination $targetWd -Force
+            }
+          }
+
           $dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash
           $sysHash = (Get-FileHash -LiteralPath $sysPath -Algorithm SHA256).Hash
 
@@ -120,8 +135,8 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
-          $notes = "${{ inputs.release_notes }}"
           $argsList = @(
             "-NoProfile",
             "-ExecutionPolicy", "Bypass",
@@ -131,8 +146,8 @@ jobs:
             "-ReleaseTag", "${{ steps.meta.outputs.tag }}",
             "-GithubRepo", "${{ github.repository }}"
           )
-          if (-not [string]::IsNullOrWhiteSpace($notes)) {
-            $argsList += @("-ReleaseNotes", $notes)
+          if (-not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_NOTES)) {
+            $argsList += @("-ReleaseNotes", $env:INPUT_RELEASE_NOTES)
           }
           & powershell.exe @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
