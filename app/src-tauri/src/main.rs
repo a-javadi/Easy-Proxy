@@ -161,6 +161,8 @@ fn main() {
             commands::remove_app,
             commands::set_app_target,
             commands::set_default_target,
+            commands::set_proxy_adapter,
+            commands::list_network_adapters,
             commands::set_app_children,
             commands::get_app_children_tree,
             commands::set_child_rule,

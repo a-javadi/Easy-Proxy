@@ -29,11 +29,11 @@ impl CompiledRules {
     fn compile(cfg: &Config) -> Result<Self, ConfigError> {
         cfg.validate()?;
         let proxy_ids = cfg.proxies.iter().map(|p| p.id).collect();
-        let app_targets = cfg.apps.iter().map(|a| (a.id, a.target)).collect();
+        let app_targets = cfg.apps.iter().map(|a| (a.id, a.target.clone())).collect();
         let mut child_targets = HashMap::new();
         for app in &cfg.apps {
             for rule in &app.child_rules {
-                child_targets.insert((app.id, rule.id), rule.target);
+                child_targets.insert((app.id, rule.id), rule.target.clone());
             }
         }
         let mut bypass_cidrs = Vec::with_capacity(cfg.settings.bypass_cidrs.len());
@@ -47,7 +47,7 @@ impl CompiledRules {
             proxy_ids,
             app_targets,
             child_targets,
-            default_target: cfg.settings.default_target,
+            default_target: cfg.settings.default_target.clone(),
             proxy_lan: cfg.settings.proxy_lan,
             bypass_cidrs,
             fail_closed: cfg.settings.fail_closed,
@@ -61,8 +61,8 @@ pub struct RuleEngine {
     tracker: Arc<ProcessTracker>,
     events: EventSink,
     compiled: ArcSwap<CompiledRules>,
-    /// PIDs currently listening on configured local (loopback) proxy ports (loop guard, S6).
-    local_proxy_pids: ArcSwap<HashSet<u32>>,
+    /// PIDs listening on configured local proxy ports, mapped to an optional outbound `adapter_id` (loop guard, S6).
+    local_proxy_pids: ArcSwap<HashMap<u32, Option<String>>>,
     /// Tracks PIDs for which we already emitted a loop-guard warning to avoid log spam.
     warned_loop_pids: DashSet<u32>,
     /// Ensures a missing proxy in `default_target` emits at most one warning per config reload.
@@ -83,7 +83,7 @@ impl RuleEngine {
             tracker,
             events,
             compiled: ArcSwap::from_pointee(compiled),
-            local_proxy_pids: ArcSwap::from_pointee(HashSet::new()),
+            local_proxy_pids: ArcSwap::from_pointee(HashMap::new()),
             warned_loop_pids: DashSet::new(),
             warned_missing_default: AtomicBool::new(false),
         })
@@ -99,9 +99,14 @@ impl RuleEngine {
         Ok(())
     }
 
-    /// Updates the set of PIDs listening on configured local proxy host:ports (Section 7 rule 1).
+    /// Updates local proxy listener PIDs and optional per-PID outbound network adapter bindings (Section 7 rule 1).
+    pub fn set_local_proxy_bindings(&self, bindings: HashMap<u32, Option<String>>) {
+        self.local_proxy_pids.store(Arc::new(bindings));
+    }
+
+    /// Updates the set of PIDs listening on configured local proxy host:ports without adapter bindings.
     pub fn set_local_proxy_pids(&self, pids: HashSet<u32>) {
-        self.local_proxy_pids.store(Arc::new(pids));
+        self.set_local_proxy_bindings(pids.into_iter().map(|pid| (pid, None)).collect());
     }
 
     pub fn tracker(&self) -> &Arc<ProcessTracker> {
@@ -123,8 +128,28 @@ impl Decider for RuleEngine {
         let rules = self.compiled.load();
 
         // Check local proxy listener PIDs (Scenario S6).
+        // Never proxy a local listener back through itself; if its local proxy has an outbound
+        // adapter binding, force its outbound non-bypassed TCP connections through that adapter.
         let proxy_pids = self.local_proxy_pids.load();
-        if !proxy_pids.is_empty() && proxy_pids.contains(&conn.pid) {
+        if let Some(bound_adapter) = proxy_pids.get(&conn.pid) {
+            if let Some(adapter_id) = bound_adapter
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let dst_ip = conn.dst.ip();
+                if is_always_direct_ip(dst_ip)
+                    || (!rules.proxy_lan && is_private_lan_ip(dst_ip))
+                    || rules.bypass_cidrs.iter().any(|net| net.contains(&dst_ip))
+                {
+                    return Decision::Direct;
+                }
+                return Decision::Adapter {
+                    adapter_id: adapter_id.to_string(),
+                    app_id: None,
+                };
+            }
+
             if let Some((Some(id), child_rule_id)) = self.tracker.lookup_match(conn.pid) {
                 let explicitly_non_direct = child_rule_id
                     .and_then(|rid| rules.child_targets.get(&(id, rid)))
@@ -172,17 +197,28 @@ impl Decider for RuleEngine {
                 let t = child_rule_id
                     .and_then(|rid| rules.child_targets.get(&(id, rid)))
                     .or_else(|| rules.app_targets.get(&id))
-                    .copied()
-                    .unwrap_or(rules.default_target);
+                    .cloned()
+                    .unwrap_or_else(|| rules.default_target.clone());
                 (t, Some(id))
             }
-            None => (rules.default_target, None),
+            None => (rules.default_target.clone(), None),
         };
 
         // 5 & 6. Apply resolved target.
         match target {
             Target::Direct => Decision::Direct,
             Target::Block => Decision::Block,
+            Target::Adapter(adapter_id) => {
+                let trimmed = adapter_id.trim();
+                if trimmed.is_empty() {
+                    Decision::Direct
+                } else {
+                    Decision::Adapter {
+                        adapter_id: trimmed.to_string(),
+                        app_id,
+                    }
+                }
+            }
             Target::Proxy(proxy_id) => {
                 if rules.proxy_ids.contains(&proxy_id) {
                     Decision::Proxy { proxy_id, app_id }
@@ -270,6 +306,7 @@ mod tests {
             port: 10808,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p2,
@@ -279,6 +316,7 @@ mod tests {
             port: 8080,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_a,
@@ -397,6 +435,7 @@ mod tests {
             port: 10808,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_override,
@@ -406,6 +445,7 @@ mod tests {
             port: 8080,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.settings.default_target = Target::Proxy(p_default);
 
@@ -549,6 +589,7 @@ mod tests {
             port: 10808,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_alt,
@@ -558,6 +599,7 @@ mod tests {
             port: 8080,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.settings.default_target = Target::Proxy(p_global);
         cfg.settings.bypass_cidrs = vec!["198.51.100.0/24".into()];
@@ -676,6 +718,79 @@ mod tests {
         );
         assert_eq!(
             engine.decide(&mk_conn(102, "1.1.1.1:443")),
+            Decision::Direct
+        );
+    }
+
+    #[test]
+    fn adapter_targets_and_loopback_proxy_adapter_binding_work() {
+        let wifi_id = "{WIFI-ADAPTER}".to_string();
+        let lan_id = "{LAN-ADAPTER}".to_string();
+        let app_id = Uuid::new_v4();
+        let child_rule_id = Uuid::new_v4();
+
+        let mut cfg = Config::default();
+        cfg.settings.default_target = Target::Adapter(wifi_id.clone());
+        cfg.apps.push(AppEntry {
+            id: app_id,
+            exe_path: r"C:\Apps\Browser.exe".into(),
+            display_name: "Browser".into(),
+            include_children: true,
+            target: Target::Adapter(lan_id.clone()),
+            canvas: None,
+            child_rules: vec![ChildRule {
+                id: child_rule_id,
+                exe_path: "updater.exe".into(),
+                display_name: "Updater".into(),
+                target: Target::Direct,
+            }],
+        });
+
+        let tracker = Arc::new(ProcessTracker::new());
+        let events = EventSink::new(64);
+        tracker.on_process_start(100, 10, None, r"C:\Apps\Browser.exe");
+        tracker.on_process_start(101, 11, Some(100), r"C:\Apps\updater.exe");
+        tracker.on_process_start(200, 12, None, r"C:\Apps\Other.exe");
+        tracker.on_process_start(300, 13, None, r"C:\Apps\Hiddify.exe");
+
+        let engine = RuleEngine::new(9999, &cfg, tracker, events).unwrap();
+        let mk_conn = |pid: u32, dst: &str| NewConn {
+            pid,
+            src: "172.20.10.2:50000".parse().unwrap(),
+            dst: dst.parse().unwrap(),
+        };
+
+        assert_eq!(
+            engine.decide(&mk_conn(100, "1.1.1.1:443")),
+            Decision::Adapter {
+                adapter_id: lan_id,
+                app_id: Some(app_id),
+            }
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(101, "1.1.1.1:443")),
+            Decision::Direct
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(200, "1.1.1.1:443")),
+            Decision::Adapter {
+                adapter_id: wifi_id.clone(),
+                app_id: None,
+            }
+        );
+
+        // Local proxy listener PID bound to Wi-Fi adapter routes its own outbound TCP via Wi-Fi
+        // while keeping LAN/loopback IPs direct.
+        engine.set_local_proxy_bindings([(300, Some(wifi_id.clone()))].into_iter().collect());
+        assert_eq!(
+            engine.decide(&mk_conn(300, "1.1.1.1:443")),
+            Decision::Adapter {
+                adapter_id: wifi_id,
+                app_id: None,
+            }
+        );
+        assert_eq!(
+            engine.decide(&mk_conn(300, "192.168.1.1:80")),
             Decision::Direct
         );
     }

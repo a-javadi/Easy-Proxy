@@ -2,19 +2,25 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   AppWindow,
+  Cable,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Layers,
   ListTree,
   Loader2,
+  Network,
   Plus,
+  RefreshCw,
   Search,
+  Shield,
   Trash2,
+  Wifi,
   Zap,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
-import type { Proxy } from '../types';
+import type { NetworkAdapterInfo, NetworkAdapterKind, Proxy } from '../types';
 import { AppChildrenPanel } from './AppChildrenModal';
 import { ProxyHealthBadge } from './ProxyHealthBadge';
 import { TargetSelect } from './TargetSelect';
@@ -26,6 +32,21 @@ interface ListViewProps {
   onOpenAddProxy: () => void;
   onEditProxy: (proxy: Proxy) => void;
   onDeleteProxy: (proxy: Proxy) => void;
+}
+
+function AdapterKindIcon({ kind, className }: { kind: NetworkAdapterKind; className?: string }) {
+  switch (kind) {
+    case 'wifi':
+      return <Wifi className={className} />;
+    case 'ethernet':
+      return <Cable className={className} />;
+    case 'tunnel':
+      return <Shield className={className} />;
+    case 'virtual':
+      return <Cpu className={className} />;
+    default:
+      return <Network className={className} />;
+  }
 }
 
 export function ListView({
@@ -40,6 +61,8 @@ export function ListView({
   const config = useAppStore((s) => s.config);
   const iconCache = useAppStore((s) => s.iconCache);
   const childTreeByApp = useAppStore((s) => s.childTreeByApp);
+  const networkAdapters = useAppStore((s) => s.networkAdapters);
+  const loadingAdapters = useAppStore((s) => s.loadingAdapters);
   const loopGuardExes = useAppStore((s) => s.loopGuardExes);
   const proxyHealth = useAppStore((s) => s.proxyHealth);
   const testingProxyIds = useAppStore((s) => s.testingProxyIds);
@@ -48,12 +71,15 @@ export function ListView({
   const highlightApp = useAppStore((s) => s.highlightApp);
   const setAppTarget = useAppStore((s) => s.setAppTarget);
   const setDefaultTarget = useAppStore((s) => s.setDefaultTarget);
+  const setProxyAdapter = useAppStore((s) => s.setProxyAdapter);
+  const refreshNetworkAdapters = useAppStore((s) => s.refreshNetworkAdapters);
   const setAppChildren = useAppStore((s) => s.setAppChildren);
   const removeApp = useAppStore((s) => s.removeApp);
   const testProxy = useAppStore((s) => s.testProxy);
   const testAllProxies = useAppStore((s) => s.testAllProxies);
 
   const [search, setSearch] = useState('');
+  const [showOfflineAdapters, setShowOfflineAdapters] = useState(false);
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
 
   const filteredApps = useMemo(() => {
@@ -84,8 +110,58 @@ export function ListView({
     return () => window.cancelAnimationFrame(frameId);
   }, [highlightedAppId, config, filteredApps]);
 
-  const proxies = config?.proxies ?? [];
-  const defaultTarget = config?.settings.default_target ?? { type: 'direct' as const };
+  const proxies = useMemo(() => config?.proxies ?? [], [config?.proxies]);
+  const defaultTarget = useMemo(
+    () => config?.settings.default_target ?? ({ type: 'direct' } as const),
+    [config?.settings.default_target],
+  );
+
+  const adapterSorted = useMemo(
+    () =>
+      [...networkAdapters].sort((a, b) => {
+        if (a.is_up !== b.is_up) return a.is_up ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      }),
+    [networkAdapters],
+  );
+
+  const referencedAdapterIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of proxies) {
+      if (p.adapter_id) ids.add(p.adapter_id);
+    }
+    if (defaultTarget.type === 'adapter') ids.add(defaultTarget.adapter_id);
+    for (const app of config?.apps ?? []) {
+      if (app.target.type === 'adapter') ids.add(app.target.adapter_id);
+      for (const rule of app.child_rules ?? []) {
+        if (rule.target.type === 'adapter') ids.add(rule.target.adapter_id);
+      }
+    }
+    return ids;
+  }, [proxies, defaultTarget, config?.apps]);
+
+  const visibleAdapters = useMemo<NetworkAdapterInfo[]>(
+    () =>
+      adapterSorted.filter(
+        (a) => showOfflineAdapters || a.is_up || referencedAdapterIds.has(a.id),
+      ),
+    [adapterSorted, showOfflineAdapters, referencedAdapterIds],
+  );
+
+  const adapterCounts = useMemo(() => {
+    const counts: Record<string, { proxies: number; apps: number }> = {};
+    const ensure = (id: string) => {
+      if (!counts[id]) counts[id] = { proxies: 0, apps: 0 };
+      return counts[id];
+    };
+    for (const p of proxies) {
+      if (p.adapter_id) ensure(p.adapter_id).proxies += 1;
+    }
+    for (const app of config?.apps ?? []) {
+      if (app.target.type === 'adapter') ensure(app.target.adapter_id).apps += 1;
+    }
+    return counts;
+  }, [proxies, config?.apps]);
 
   return (
     <div
@@ -397,6 +473,38 @@ export function ListView({
                       </div>
 
                       <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2 dark:border-slate-800">
+                        <label className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                          <Network className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                          <select
+                            aria-label={t('proxyDialog.adapterLabel')}
+                            value={proxy.adapter_id ?? ''}
+                            onChange={(e) =>
+                              void setProxyAdapter(proxy.id, e.target.value || null)
+                            }
+                            className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-800 outline-none focus:border-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          >
+                            <option value="">{t('adapters.defaultRoute')}</option>
+                            {adapterSorted.map((adapter) => {
+                              const ip = adapter.ipv4_addrs[0] ?? adapter.ipv6_addrs[0];
+                              return (
+                                <option key={adapter.id} value={adapter.id}>
+                                  {adapter.name}
+                                  {!adapter.is_up ? ` (${t('adapters.offline')})` : ''}
+                                  {ip ? ` · ${ip}` : ''}
+                                </option>
+                              );
+                            })}
+                            {proxy.adapter_id &&
+                              !networkAdapters.some((a) => a.id === proxy.adapter_id) && (
+                                <option value={proxy.adapter_id}>
+                                  {t('adapters.missingAdapterOption', { id: proxy.adapter_id })}
+                                </option>
+                              )}
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2 dark:border-slate-800">
                         <ProxyHealthBadge health={health} testing={testing} />
                         <button
                           type="button"
@@ -414,6 +522,126 @@ export function ListView({
               </div>
             </div>
           )}
+
+          {/* System Network Adapters section */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  {t('adapters.sectionTitle')} ({visibleAdapters.length}/{networkAdapters.length})
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  {t('adapters.sectionSubtitle')}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={showOfflineAdapters}
+                    onChange={(e) => setShowOfflineAdapters(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
+                  />
+                  <span>{t('adapters.showOffline')}</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={loadingAdapters}
+                  onClick={() => void refreshNetworkAdapters()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingAdapters ? 'animate-spin' : ''}`} />
+                  <span>{t('adapters.refresh')}</span>
+                </button>
+              </div>
+            </div>
+
+            {visibleAdapters.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                {t('adapters.noneDetected')}
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {visibleAdapters.map((adapter) => {
+                  const counts = adapterCounts[adapter.id] ?? { proxies: 0, apps: 0 };
+                  const primaryIp = adapter.ipv4_addrs[0] ?? adapter.ipv6_addrs[0] ?? '—';
+                  const isDefault =
+                    defaultTarget.type === 'adapter' && defaultTarget.adapter_id === adapter.id;
+                  return (
+                    <div
+                      key={adapter.id}
+                      className={`flex flex-col justify-between gap-2 rounded-xl border px-3 py-2.5 ${
+                        adapter.is_up
+                          ? 'border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-950/60'
+                          : 'border-amber-200/70 bg-amber-50/30 opacity-80 dark:border-amber-900/50 dark:bg-amber-950/15'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <div
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                              adapter.is_up
+                                ? 'bg-teal-50 text-teal-600 dark:bg-teal-950/60 dark:text-teal-400'
+                                : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
+                            }`}
+                          >
+                            <AdapterKindIcon kind={adapter.kind} className="h-3.5 w-3.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                {adapter.name}
+                              </span>
+                              {isDefault && (
+                                <span className="shrink-0 rounded-full bg-teal-100 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700 dark:bg-teal-950 dark:text-teal-300">
+                                  {t('canvas.defaultBadge')}
+                                </span>
+                              )}
+                            </div>
+                            <div
+                              className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+                              title={adapter.description}
+                            >
+                              {adapter.description || t(`adapters.kind.${adapter.kind}`)}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                            adapter.is_up
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              adapter.is_up ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          {adapter.is_up ? t('adapters.online') : t('adapters.offline')}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                        <span dir="ltr" className="font-mono">
+                          {primaryIp}
+                          {adapter.gateways[0] ? ` · gw ${adapter.gateways[0]}` : ''}
+                        </span>
+                        {(counts.proxies > 0 || counts.apps > 0) && (
+                          <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
+                            {t('adapters.boundSummary', {
+                              proxies: counts.proxies,
+                              apps: counts.apps,
+                            })}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

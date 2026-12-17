@@ -380,6 +380,7 @@ mod tests {
             port: 10808,
             username: Some("alice".into()),
             credential_key: Some("proxy:secret-key".into()),
+            adapter_id: None,
         };
 
         let mut cfg = Config::default();

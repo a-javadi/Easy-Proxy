@@ -8,13 +8,15 @@ mod win;
 
 #[cfg(not(windows))]
 pub use stub::{
-    extract_exe_icon_data_url, find_local_tcp_listener_pids, is_elevated, list_grouped_processes,
-    lookup_tcp_pid, resolve_exe_display_name, snapshot_processes, ProcessMonitor,
+    extract_exe_icon_data_url, find_local_tcp_listener_pids, find_local_tcp_listener_pids_by_port,
+    is_elevated, list_grouped_processes, list_network_adapters, lookup_tcp_pid,
+    resolve_exe_display_name, resolve_network_adapter, snapshot_processes, ProcessMonitor,
 };
 #[cfg(windows)]
 pub use win::{
-    extract_exe_icon_data_url, find_local_tcp_listener_pids, is_elevated, list_grouped_processes,
-    lookup_tcp_pid, resolve_exe_display_name, snapshot_processes, ProcessMonitor,
+    extract_exe_icon_data_url, find_local_tcp_listener_pids, find_local_tcp_listener_pids_by_port,
+    is_elevated, list_grouped_processes, list_network_adapters, lookup_tcp_pid,
+    resolve_exe_display_name, resolve_network_adapter, snapshot_processes, ProcessMonitor,
 };
 
 use serde::{Deserialize, Serialize};

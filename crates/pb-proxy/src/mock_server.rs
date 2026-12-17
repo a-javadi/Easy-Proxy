@@ -403,6 +403,7 @@ mod tests {
             host: proxy.addr.ip().to_string(),
             port: proxy.addr.port(),
             credentials: Some(creds),
+            outbound_bind: None,
         };
 
         // 1. Domain target
@@ -491,6 +492,7 @@ mod tests {
             host: proxy.addr.ip().to_string(),
             port: proxy.addr.port(),
             credentials: Some(creds),
+            outbound_bind: None,
         };
 
         let mut s = connect_via_proxy(
@@ -544,6 +546,7 @@ mod tests {
             host: proxy.addr.ip().to_string(),
             port: proxy.addr.port(),
             credentials: None,
+            outbound_bind: None,
         };
 
         let ok = test_proxy(

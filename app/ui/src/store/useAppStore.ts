@@ -14,6 +14,7 @@ import {
   type ConnEvent,
   type DeleteProxyMode,
   type EngineStatus,
+  type NetworkAdapterInfo,
   type ProxyHealth,
   type ProxyInput,
   type ServiceMode,
@@ -55,6 +56,8 @@ interface AppStore {
   viewMode: ViewMode;
   iconCache: Record<string, string | null>;
   childTreeByApp: Record<string, ChildProcessNode[]>;
+  networkAdapters: NetworkAdapterInfo[];
+  loadingAdapters: boolean;
   proxyHealth: Record<string, ProxyHealth>;
   testingProxyIds: Record<string, boolean>;
   testingAllProxies: boolean;
@@ -107,7 +110,9 @@ interface AppStore {
 
   addProxy: (input: ProxyInput) => Promise<void>;
   updateProxy: (id: string, input: ProxyInput) => Promise<void>;
+  setProxyAdapter: (proxyId: string, adapterId: string | null) => Promise<void>;
   deleteProxy: (id: string, mode: DeleteProxyMode) => Promise<void>;
+  refreshNetworkAdapters: () => Promise<void>;
   testProxy: (id: string) => Promise<ProxyHealth | null>;
   testAllProxies: () => Promise<Record<string, ProxyHealth> | null>;
 
@@ -235,6 +240,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   viewMode: 'canvas',
   iconCache: {},
   childTreeByApp: {},
+  networkAdapters: [],
+  loadingAdapters: false,
   proxyHealth: {},
   testingProxyIds: {},
   testingAllProxies: false,
@@ -294,6 +301,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       logsDir: boot.logs_dir ?? '',
       autostartEnabled: boot.autostart_enabled ?? config.settings.autostart_with_windows ?? false,
       proxyHealth: boot.proxy_health ?? {},
+      networkAdapters: boot.network_adapters ?? [],
       banners: initialBanners,
     });
 
@@ -737,6 +745,38 @@ export const useAppStore = create<AppStore>((set, get) => ({
     } catch (err) {
       set({ lastError: extractError(err) });
       throw err;
+    }
+  },
+
+  async setProxyAdapter(proxyId, adapterId) {
+    const prev = get().config;
+    if (prev) {
+      set({
+        config: {
+          ...prev,
+          proxies: prev.proxies.map((p) =>
+            p.id === proxyId ? { ...p, adapter_id: adapterId } : p,
+          ),
+        },
+      });
+    }
+    try {
+      const config = normalizeConfig(await api.setProxyAdapter(proxyId, adapterId));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ config: prev, lastError: extractError(err) });
+    }
+  },
+
+  async refreshNetworkAdapters() {
+    set({ loadingAdapters: true });
+    try {
+      const networkAdapters = await api.listNetworkAdapters();
+      set({ networkAdapters });
+    } catch {
+      // Non-fatal: keep last known adapter list
+    } finally {
+      set({ loadingAdapters: false });
     }
   },
 

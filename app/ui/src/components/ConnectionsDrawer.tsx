@@ -10,6 +10,7 @@ import {
   ChevronUp,
   Clock,
   Globe,
+  Network,
   Pause,
   Play,
   Search,
@@ -20,7 +21,14 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
-import type { AppEntry, ConnEvent, ConnState, Proxy, Target } from '../types';
+import type {
+  AppEntry,
+  ConnEvent,
+  ConnState,
+  NetworkAdapterInfo,
+  Proxy,
+  Target,
+} from '../types';
 import { exeBasename, formatBytes, formatTimeHMS } from '../utils/format';
 
 const ROW_HEIGHT = 34;
@@ -106,7 +114,15 @@ function StateCell({ state, error }: { state: ConnState; error: string | null })
   }
 }
 
-function ViaCell({ target, proxyById }: { target: Target; proxyById: Map<string, Proxy> }) {
+function ViaCell({
+  target,
+  proxyById,
+  adapterById,
+}: {
+  target: Target;
+  proxyById: Map<string, Proxy>;
+  adapterById: Map<string, NetworkAdapterInfo>;
+}) {
   const { t } = useTranslation();
 
   if (target.type === 'direct') {
@@ -127,6 +143,20 @@ function ViaCell({ target, proxyById }: { target: Target; proxyById: Map<string,
     );
   }
 
+  if (target.type === 'adapter') {
+    const adapter = adapterById.get(target.adapter_id);
+    const label = adapter?.name ?? target.adapter_id;
+    return (
+      <span
+        title={adapter ? `${adapter.name} (${adapter.description})` : target.adapter_id}
+        className="inline-flex min-w-0 items-center gap-1 text-[11px] font-medium text-teal-700 dark:text-teal-300"
+      >
+        <Network className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span className="truncate">{label}</span>
+      </span>
+    );
+  }
+
   const proxy = proxyById.get(target.proxy_id);
   const label = proxy ? proxy.name : t('connections.viaUnknownProxy');
   return (
@@ -143,6 +173,7 @@ function ViaCell({ target, proxyById }: { target: Target; proxyById: Map<string,
 export function ConnectionsDrawer() {
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
+  const networkAdapters = useAppStore((s) => s.networkAdapters);
   const status = useAppStore((s) => s.status);
   const stats = useAppStore((s) => s.stats);
   const recentConnections = useAppStore((s) => s.recentConnections);
@@ -164,7 +195,7 @@ export function ConnectionsDrawer() {
   const dragStartYRef = useRef<number | null>(null);
   const dragStartHeightRef = useRef<number>(DEFAULT_DRAWER_HEIGHT);
 
-  const { appById, appByExe, proxyById } = useMemo(() => {
+  const { appById, appByExe, proxyById, adapterById } = useMemo(() => {
     const byId = new Map<string, AppEntry>();
     const byExe = new Map<string, AppEntry>();
     for (const app of config?.apps ?? []) {
@@ -175,8 +206,12 @@ export function ConnectionsDrawer() {
     for (const proxy of config?.proxies ?? []) {
       pById.set(proxy.id, proxy);
     }
-    return { appById: byId, appByExe: byExe, proxyById: pById };
-  }, [config]);
+    const aById = new Map<string, NetworkAdapterInfo>();
+    for (const adapter of networkAdapters) {
+      aById.set(adapter.id, adapter);
+    }
+    return { appById: byId, appByExe: byExe, proxyById: pById, adapterById: aById };
+  }, [config, networkAdapters]);
 
   const summary = useMemo(() => {
     if (stats) {
@@ -227,7 +262,9 @@ export function ConnectionsDrawer() {
           ? `direct ${directLabel}`
           : ev.target.type === 'block'
             ? `block ${blockLabel}`
-            : (proxyById.get(ev.target.proxy_id)?.name ?? '').toLowerCase();
+            : ev.target.type === 'adapter'
+              ? (adapterById.get(ev.target.adapter_id)?.name ?? ev.target.adapter_id).toLowerCase()
+              : (proxyById.get(ev.target.proxy_id)?.name ?? '').toLowerCase();
 
       if (
         appName.includes(normalizedQuery) ||
@@ -242,7 +279,7 @@ export function ConnectionsDrawer() {
       }
     }
     return indices;
-  }, [expanded, normalizedQuery, recentConnections, appById, appByExe, proxyById, t]);
+  }, [expanded, normalizedQuery, recentConnections, appById, appByExe, proxyById, adapterById, t]);
 
   const totalRows = filteredIndices ? filteredIndices.length : recentConnections.length;
 
@@ -602,7 +639,11 @@ export function ConnectionsDrawer() {
 
                           {/* Via */}
                           <div className="min-w-0">
-                            <ViaCell target={ev.target} proxyById={proxyById} />
+                            <ViaCell
+                              target={ev.target}
+                              proxyById={proxyById}
+                              adapterById={adapterById}
+                            />
                           </div>
 
                           {/* State */}

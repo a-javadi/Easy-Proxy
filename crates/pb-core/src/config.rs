@@ -58,6 +58,30 @@ impl Default for Config {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkAdapterKind {
+    Ethernet,
+    Wifi,
+    Virtual,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NetworkAdapterInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub kind: NetworkAdapterKind,
+    pub is_up: bool,
+    pub is_virtual: bool,
+    pub if_index_v4: Option<u32>,
+    pub if_index_v6: Option<u32>,
+    pub ipv4_addrs: Vec<String>,
+    pub ipv6_addrs: Vec<String>,
+    pub gateways: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxyKind {
     Socks5,
@@ -76,6 +100,9 @@ pub struct Proxy {
     /// Key into Windows Credential Manager. NEVER store the plaintext password in `config.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_key: Option<String>,
+    /// Optional outbound Windows network adapter ID (GUID string) to bind this proxy's traffic to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_id: Option<String>,
 }
 
 impl Proxy {
@@ -116,13 +143,45 @@ pub struct AppEntry {
     pub child_rules: Vec<ChildRule>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "type", content = "proxy_id", rename_all = "lowercase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "TargetWire", into = "TargetWire")]
 pub enum Target {
     #[default]
     Direct,
     Block,
     Proxy(Uuid),
+    Adapter(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum TargetWire {
+    Direct,
+    Block,
+    Proxy { proxy_id: Uuid },
+    Adapter { adapter_id: String },
+}
+
+impl From<TargetWire> for Target {
+    fn from(wire: TargetWire) -> Self {
+        match wire {
+            TargetWire::Direct => Self::Direct,
+            TargetWire::Block => Self::Block,
+            TargetWire::Proxy { proxy_id } => Self::Proxy(proxy_id),
+            TargetWire::Adapter { adapter_id } => Self::Adapter(adapter_id),
+        }
+    }
+}
+
+impl From<Target> for TargetWire {
+    fn from(target: Target) -> Self {
+        match target {
+            Target::Direct => Self::Direct,
+            Target::Block => Self::Block,
+            Target::Proxy(proxy_id) => Self::Proxy { proxy_id },
+            Target::Adapter(adapter_id) => Self::Adapter { adapter_id },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -360,6 +419,7 @@ mod tests {
             port: 10808,
             username: Some("alice".into()),
             credential_key: Some("approute:proxy:1".into()),
+            adapter_id: Some("{D3DB9F36-DD5A-4602-9D3F-111111111111}".into()),
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -442,14 +502,19 @@ mod tests {
                 port: 8080,
                 username: Some("bob".into()),
                 credential_key: Some(format!("approute:proxy:secret-key-{i}")),
+                adapter_id: Some(format!("{{ADAPTER-{i}}}")),
             });
         }
         let exported = cfg.export_sanitized();
         assert!(exported.proxies.iter().all(|p| p.credential_key.is_none()));
         // Original untouched.
         assert!(cfg.proxies.iter().all(|p| p.credential_key.is_some()));
-        // Usernames / other fields preserved.
+        // Usernames / adapter bindings preserved.
         assert_eq!(exported.proxies[0].username.as_deref(), Some("bob"));
+        assert_eq!(
+            exported.proxies[0].adapter_id.as_deref(),
+            Some("{ADAPTER-0}")
+        );
         assert_eq!(exported.proxies.len(), 3);
 
         let json = serde_json::to_string_pretty(&exported).unwrap();
@@ -477,11 +542,45 @@ mod tests {
             port: 1080,
             username: None,
             credential_key: None,
+            adapter_id: None,
         };
         assert!(mk("127.0.0.1").is_local_loopback());
         assert!(mk("localhost").is_local_loopback());
         assert!(mk("::1").is_local_loopback());
         assert!(!mk("192.168.1.5").is_local_loopback());
         assert!(!mk("proxy.example.com").is_local_loopback());
+    }
+
+    #[test]
+    fn target_and_proxy_adapter_json_backward_compatible() {
+        let pid = Uuid::new_v4();
+        assert_eq!(
+            serde_json::to_value(Target::Direct).unwrap(),
+            serde_json::json!({"type": "direct"})
+        );
+        assert_eq!(
+            serde_json::to_value(Target::Block).unwrap(),
+            serde_json::json!({"type": "block"})
+        );
+        assert_eq!(
+            serde_json::to_value(Target::Proxy(pid)).unwrap(),
+            serde_json::json!({"type": "proxy", "proxy_id": pid})
+        );
+        let adapter_target = Target::Adapter("{WIFI-123}".into());
+        let encoded = serde_json::to_value(&adapter_target).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({"type": "adapter", "adapter_id": "{WIFI-123}"})
+        );
+        assert_eq!(
+            serde_json::from_value::<Target>(encoded).unwrap(),
+            adapter_target
+        );
+
+        let legacy_proxy_json = format!(
+            r#"{{"id":"{pid}","name":"Old","kind":"socks5","host":"127.0.0.1","port":1080}}"#
+        );
+        let legacy_proxy: Proxy = serde_json::from_str(&legacy_proxy_json).unwrap();
+        assert!(legacy_proxy.adapter_id.is_none());
     }
 }

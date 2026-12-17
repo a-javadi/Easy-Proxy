@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use pb_core::{
     clean_exe_path, normalize_exe_path, AppChildGroup, AppEntry, ChildRule, Config, ConfigError,
-    EngineStatus, Proxy, ProxyHealth, ProxyKind, Target,
+    EngineStatus, NetworkAdapterInfo, Proxy, ProxyHealth, ProxyKind, Target,
 };
 use pb_procinfo::{
-    extract_exe_icon_data_url, is_elevated, list_grouped_processes, resolve_exe_display_name,
-    ProcessEntry,
+    extract_exe_icon_data_url, is_elevated, list_grouped_processes,
+    list_network_adapters as query_network_adapters, resolve_exe_display_name, ProcessEntry,
 };
 use pb_proxy::parse_proxy_url;
 use serde::{Deserialize, Serialize};
@@ -99,6 +99,7 @@ pub struct BootstrapInfo {
     pub logs_dir: String,
     pub autostart_enabled: bool,
     pub proxy_health: HashMap<Uuid, ProxyHealth>,
+    pub network_adapters: Vec<NetworkAdapterInfo>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -112,6 +113,8 @@ pub struct ProxyInput {
     /// `None` means keep existing password on update; `Some("")` clears password; `Some(pw)` updates Credential Manager.
     #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
+    pub adapter_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -234,11 +237,19 @@ fn validate_exe_path(exe_path: &str) -> Result<String, CommandError> {
     Ok(cleaned)
 }
 
-fn validate_target_proxy(c: &Config, target: Target) -> anyhow::Result<()> {
-    if let Target::Proxy(pid) = target {
-        if !c.proxies.iter().any(|p| p.id == pid) {
-            anyhow::bail!("target proxy {pid} does not exist");
+fn validate_target_proxy(c: &Config, target: &Target) -> anyhow::Result<()> {
+    match target {
+        Target::Proxy(pid) => {
+            if !c.proxies.iter().any(|p| p.id == *pid) {
+                anyhow::bail!("target proxy {pid} does not exist");
+            }
         }
+        Target::Adapter(adapter_id) => {
+            if adapter_id.trim().is_empty() {
+                anyhow::bail!("target network adapter id cannot be empty");
+            }
+        }
+        Target::Direct | Target::Block => {}
     }
     Ok(())
 }
@@ -247,6 +258,9 @@ async fn build_bootstrap_info(state: &AppState) -> Result<BootstrapInfo, Command
     let autostart_enabled = tokio::task::spawn_blocking(crate::autostart::is_enabled)
         .await
         .unwrap_or(false);
+    let network_adapters = tokio::task::spawn_blocking(query_network_adapters)
+        .await
+        .unwrap_or_default();
     Ok(BootstrapInfo {
         app_version: crate::state::APP_VERSION.to_string(),
         config: (*state.current_config()).clone(),
@@ -259,7 +273,15 @@ async fn build_bootstrap_info(state: &AppState) -> Result<BootstrapInfo, Command
         logs_dir: crate::logging::resolve_logs_dir().display().to_string(),
         autostart_enabled,
         proxy_health: state.proxy_health_map(),
+        network_adapters,
     })
+}
+
+#[tauri::command]
+pub async fn list_network_adapters() -> Result<Vec<NetworkAdapterInfo>, CommandError> {
+    tokio::task::spawn_blocking(query_network_adapters)
+        .await
+        .map_err(|e| CommandError::new("INTERNAL_ERROR", e.to_string()))
 }
 
 #[tauri::command]
@@ -364,6 +386,11 @@ pub async fn add_proxy(
         _ => None,
     };
 
+    let adapter_id = input
+        .adapter_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let proxy = Proxy {
         id,
         name: input.name.trim().to_string(),
@@ -372,6 +399,7 @@ pub async fn add_proxy(
         port: input.port,
         username,
         credential_key,
+        adapter_id,
     };
 
     let cfg = state
@@ -396,6 +424,11 @@ pub async fn update_proxy(
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty());
 
+    let adapter_id = input
+        .adapter_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let cred_store = Arc::clone(&state.credentials);
     let cfg = state
         .update_config(|c| {
@@ -406,7 +439,8 @@ pub async fn update_proxy(
             existing.kind = input.kind;
             existing.host = input.host.trim().to_string();
             existing.port = input.port;
-            existing.username = username;
+            existing.username = username.clone();
+            existing.adapter_id = adapter_id.clone();
 
             if let Some(pw) = input.password.as_deref() {
                 let key = existing
@@ -440,11 +474,11 @@ fn apply_delete_proxy(c: &mut Config, id: Uuid, mode: DeleteProxyMode) -> Option
     };
     for app in &mut c.apps {
         if app.target == Target::Proxy(id) {
-            app.target = replacement;
+            app.target = replacement.clone();
         }
         for rule in &mut app.child_rules {
             if rule.target == Target::Proxy(id) {
-                rule.target = replacement;
+                rule.target = replacement.clone();
             }
         }
     }
@@ -452,6 +486,36 @@ fn apply_delete_proxy(c: &mut Config, id: Uuid, mode: DeleteProxyMode) -> Option
         c.settings.default_target = replacement;
     }
     removed_cred_key
+}
+
+fn apply_set_proxy_adapter(
+    c: &mut Config,
+    proxy_id: Uuid,
+    adapter_id: Option<String>,
+) -> anyhow::Result<()> {
+    let Some(existing) = c.proxies.iter_mut().find(|p| p.id == proxy_id) else {
+        anyhow::bail!("proxy {proxy_id} not found");
+    };
+    existing.adapter_id = adapter_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_proxy_adapter(
+    state: State<'_, Arc<AppState>>,
+    proxy_id: Uuid,
+    adapter_id: Option<String>,
+) -> Result<Config, CommandError> {
+    let cleaned = adapter_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cfg = state
+        .update_config(|c| apply_set_proxy_adapter(c, proxy_id, cleaned.clone()))
+        .await?;
+    info!(%proxy_id, adapter_id = ?cleaned, "updated proxy outbound adapter");
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -524,6 +588,11 @@ pub async fn test_proxy_draft(
         None
     };
 
+    let adapter_id = input
+        .adapter_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let draft_proxy = Proxy {
         id: existing_proxy_id.unwrap_or_else(Uuid::new_v4),
         name: input.name.trim().to_string(),
@@ -532,6 +601,7 @@ pub async fn test_proxy_draft(
         port: input.port,
         username,
         credential_key: None,
+        adapter_id,
     };
 
     state
@@ -623,11 +693,11 @@ pub async fn set_app_target(
 ) -> Result<Config, CommandError> {
     let cfg = state
         .update_config(|c| {
-            validate_target_proxy(c, target)?;
+            validate_target_proxy(c, &target)?;
             let Some(app) = c.apps.iter_mut().find(|a| a.id == app_id) else {
                 anyhow::bail!("app {app_id} not found");
             };
-            app.target = target;
+            app.target = target.clone();
             Ok(())
         })
         .await?;
@@ -635,7 +705,7 @@ pub async fn set_app_target(
 }
 
 fn apply_set_default_target(c: &mut Config, target: Target) -> anyhow::Result<()> {
-    validate_target_proxy(c, target)?;
+    validate_target_proxy(c, &target)?;
     c.settings.default_target = target;
     Ok(())
 }
@@ -646,7 +716,7 @@ pub async fn set_default_target(
     target: Target,
 ) -> Result<Config, CommandError> {
     let cfg = state
-        .update_config(|c| apply_set_default_target(c, target))
+        .update_config(|c| apply_set_default_target(c, target.clone()))
         .await?;
     info!(?target, "updated default target");
     Ok(cfg)
@@ -684,7 +754,7 @@ fn apply_set_child_rule(
     display_name: Option<String>,
     target: Target,
 ) -> anyhow::Result<()> {
-    validate_target_proxy(c, target)?;
+    validate_target_proxy(c, &target)?;
     let Some(app) = c.apps.iter_mut().find(|a| a.id == parent_app_id) else {
         anyhow::bail!("app {parent_app_id} not found");
     };
@@ -730,7 +800,9 @@ pub async fn set_child_rule(
 ) -> Result<Config, CommandError> {
     let clean_path = validate_exe_path(&exe_path)?;
     let cfg = state
-        .update_config(|c| apply_set_child_rule(c, parent_app_id, clean_path, display_name, target))
+        .update_config(|c| {
+            apply_set_child_rule(c, parent_app_id, clean_path, display_name, target.clone())
+        })
         .await?;
     info!(%parent_app_id, ?target, "updated child rule");
     Ok(cfg)
@@ -1272,6 +1344,7 @@ mod tests {
             logs_dir: r"C:\Users\me\AppData\Roaming\Easy-Proxy\config\logs".into(),
             autostart_enabled: true,
             proxy_health,
+            network_adapters: Vec::new(),
         };
 
         let val = serde_json::to_value(&info).unwrap();
@@ -1301,6 +1374,7 @@ mod tests {
             port: 10808,
             username: None,
             credential_key: Some("cred:p1".into()),
+            adapter_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -1338,6 +1412,7 @@ mod tests {
             port: 10808,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p2,
@@ -1347,6 +1422,7 @@ mod tests {
             port: 8080,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_id,
@@ -1461,5 +1537,35 @@ mod tests {
         apply_remove_child_rule(&mut cfg, app_id, rule_id).unwrap();
         assert_eq!(cfg.apps[0].child_rules.len(), 1);
         assert_eq!(cfg.apps[0].child_rules[0].exe_path, "ssh.exe");
+    }
+
+    #[test]
+    fn adapter_target_validation_and_proxy_adapter_binding_work() {
+        let p1 = Uuid::new_v4();
+        let mut cfg = Config::default();
+        cfg.proxies.push(Proxy {
+            id: p1,
+            name: "p1".into(),
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 10808,
+            username: None,
+            credential_key: None,
+            adapter_id: None,
+        });
+
+        assert!(validate_target_proxy(&cfg, &Target::Adapter("   ".into())).is_err());
+        apply_set_default_target(&mut cfg, Target::Adapter("{WIFI-GUID}".into())).unwrap();
+        assert_eq!(
+            cfg.settings.default_target,
+            Target::Adapter("{WIFI-GUID}".into())
+        );
+
+        apply_set_proxy_adapter(&mut cfg, p1, Some(" {LAN-GUID} ".into())).unwrap();
+        assert_eq!(cfg.proxies[0].adapter_id.as_deref(), Some("{LAN-GUID}"));
+
+        apply_set_proxy_adapter(&mut cfg, p1, Some("   ".into())).unwrap();
+        assert_eq!(cfg.proxies[0].adapter_id, None);
+        assert!(apply_set_proxy_adapter(&mut cfg, Uuid::new_v4(), None).is_err());
     }
 }

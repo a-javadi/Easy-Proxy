@@ -56,11 +56,11 @@
     "childrenShort": "Children",
     "loopGuardBadge": "Loop Guard",
     "loopGuardTooltip": "This app is the proxy itself; its traffic stays direct.",
-    "deleteEdgeHint": "Connect an app handle to any destination, or click a line and press Delete.",
-    "emptyTitle": "Route any app through any proxy in 3 steps",
+    "deleteEdgeHint": "Wire apps to proxies/destinations, and proxies to outbound network adapters.",
+    "emptyTitle": "Route any app through any proxy or network adapter in 3 steps",
     "emptyStep1": "1. Add apps on the left",
-    "emptyStep2": "2. Add a SOCKS5 or HTTP proxy on the right",
-    "emptyStep3": "3. Draw a line between them and press Start",
+    "emptyStep2": "2. Add a SOCKS5/HTTP proxy in the middle (or pick a network adapter on the right)",
+    "emptyStep3": "3. Connect lines to route apps and bind proxy outbound NICs, then press Start",
     "noProxiesYet": "No proxies configured yet",
     "activeFlows": "{{count}} active flows",
     "defaultBadge": "Default",
@@ -69,7 +69,8 @@
     "defaultSummaryPrefix": "Default:",
     "childTreeBtn": "Tree",
     "childTreeTooltip": "Inspect child process tree and overrides",
-    "childTreeTooltipCounts": "Child processes: {{overrides}} override(s), {{live}} live, {{observed}} observed"
+    "childTreeTooltipCounts": "Child processes: {{overrides}} override(s), {{live}} live, {{observed}} observed",
+    "adaptersColumn": "Network adapters"
   },
   "list": {
     "colApp": "Application",
@@ -144,7 +145,9 @@
     "testBtn": "Test connection",
     "testOk": "Connected ({{ms}} ms)",
     "testFailed": "Failed: {{error}}",
-    "credNote": "Passwords are saved securely in Windows Credential Manager and never written to config.json."
+    "credNote": "Passwords are saved securely in Windows Credential Manager and never written to config.json.",
+    "adapterLabel": "Outbound network adapter",
+    "adapterHint": "Optional: pin this proxy to a specific NIC (e.g. Wi-Fi or Ethernet). For local loopback proxies (127.0.0.1), the local proxy process's own outbound connections use this adapter."
   },
   "deleteProxy": {
     "title": "Delete proxy \"{{name}}\"?",
@@ -329,5 +332,27 @@
     "degradedTooltip": "Slow response ({{ms}} ms)",
     "downTooltip": "Unreachable: {{error}}",
     "unknownTooltip": "Not tested yet"
+  },
+  "adapters": {
+    "sectionTitle": "Network adapters",
+    "sectionSubtitle": "System interfaces detected on this PC (Wi-Fi, Ethernet, Virtual/Tunnel). Bind any proxy or app directly to a specific interface.",
+    "groupLabel": "Network adapters (direct via NIC)",
+    "defaultRoute": "OS default route (automatic)",
+    "refresh": "Refresh adapters",
+    "showOffline": "Show offline",
+    "online": "Connected",
+    "offline": "Offline",
+    "missingTitle": "Unavailable adapter",
+    "missingAdapterOption": "Missing adapter ({{id}})",
+    "noneDetected": "No matching network adapters detected.",
+    "boundSummary": "{{proxies}} proxy(s) · {{apps}} app(s)",
+    "viaAdapterPrefix": "NIC:",
+    "kind": {
+      "wifi": "Wi-Fi",
+      "ethernet": "Ethernet",
+      "virtual": "Virtual",
+      "tunnel": "Tunnel",
+      "other": "Network"
+    }
   }
 }

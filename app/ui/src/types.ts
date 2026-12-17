@@ -1,5 +1,22 @@
 export type ProxyKind = 'socks5' | 'http';
 
+export type NetworkAdapterKind = 'wifi' | 'ethernet' | 'virtual' | 'tunnel' | 'other';
+
+export interface NetworkAdapterInfo {
+  id: string;
+  name: string;
+  description: string;
+  kind: NetworkAdapterKind;
+  is_up: boolean;
+  if_index_v4: number | null;
+  if_index_v6: number | null;
+  ipv4_addrs: string[];
+  ipv6_addrs: string[];
+  gateways: string[];
+  mac_address: string | null;
+  link_speed_mbps: number | null;
+}
+
 export interface Proxy {
   id: string;
   name: string;
@@ -8,12 +25,14 @@ export interface Proxy {
   port: number;
   username?: string;
   credential_key?: string;
+  adapter_id?: string | null;
 }
 
 export type Target =
   | { type: 'direct' }
   | { type: 'block' }
-  | { type: 'proxy'; proxy_id: string };
+  | { type: 'proxy'; proxy_id: string }
+  | { type: 'adapter'; adapter_id: string };
 
 export interface ChildRule {
   id: string;
@@ -143,6 +162,7 @@ export interface BootstrapInfo {
   logs_dir: string;
   autostart_enabled: boolean;
   proxy_health: Record<string, ProxyHealth>;
+  network_adapters: NetworkAdapterInfo[];
 }
 
 export interface ProxyInput {
@@ -152,6 +172,7 @@ export interface ProxyInput {
   port: number;
   username?: string | null;
   password?: string | null;
+  adapter_id?: string | null;
 }
 
 export type DeleteProxyMode = 'remove_edges' | 'block_apps';

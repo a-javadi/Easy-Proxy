@@ -16,8 +16,12 @@ use pb_core::{
     AppChildGroup, Config, EngineStatus, Event, EventSink, Interceptor, ProcessTracker, Proxy,
     ProxyHealth, ProxyHealthState, UpdatePhase, UpdateProgress,
 };
-use pb_procinfo::{find_local_tcp_listener_pids, is_elevated, ProcessMonitor};
-use pb_proxy::{test_proxy as run_proxy_health_check, ProxyCredentials, ProxyEndpoint};
+use pb_procinfo::{
+    find_local_tcp_listener_pids_by_port, is_elevated, resolve_network_adapter, ProcessMonitor,
+};
+use pb_proxy::{
+    test_proxy as run_proxy_health_check, OutboundBind, ProxyCredentials, ProxyEndpoint,
+};
 use pb_relay::{CredentialStore, Engine, RelayConfig};
 use tokio::sync::{broadcast, watch, Mutex as AsyncMutex, Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
@@ -563,9 +567,18 @@ impl AppState {
             };
         };
 
-        let ep = build_proxy_endpoint(p, None, self.credentials.as_ref());
-        let health =
-            run_proxy_health_check(&ep, &cfg.settings.test_url, LOCAL_HEALTH_TIMEOUT).await;
+        let health = match build_proxy_endpoint(p, None, self.credentials.as_ref()) {
+            Ok(ep) => {
+                run_proxy_health_check(&ep, &cfg.settings.test_url, LOCAL_HEALTH_TIMEOUT).await
+            }
+            Err(err) => ProxyHealth {
+                state: ProxyHealthState::Down,
+                ok: false,
+                latency_ms: None,
+                error: Some(err),
+                checked_at: Utc::now(),
+            },
+        };
         if self
             .current_config()
             .proxies
@@ -664,7 +677,18 @@ impl AppState {
             }
         }
 
-        let ep = build_proxy_endpoint(&proxy, password, self.credentials.as_ref());
+        let ep = match build_proxy_endpoint(&proxy, password, self.credentials.as_ref()) {
+            Ok(ep) => ep,
+            Err(err) => {
+                return Ok(ProxyHealth {
+                    state: ProxyHealthState::Down,
+                    ok: false,
+                    latency_ms: None,
+                    error: Some(err),
+                    checked_at: Utc::now(),
+                });
+            }
+        };
         Ok(run_proxy_health_check(&ep, &test_url, LOCAL_HEALTH_TIMEOUT).await)
     }
 
@@ -1042,25 +1066,48 @@ impl Drop for InProcessEngine {
 }
 
 fn refresh_loop_guard_for_engine(engine: &Engine, cfg: &Config) {
-    let local_ports: Vec<u16> = cfg
+    let local_proxies: Vec<&Proxy> = cfg
         .proxies
         .iter()
         .filter(|p| p.is_local_loopback())
-        .map(|p| p.port)
         .collect();
-    let pids = if local_ports.is_empty() {
-        HashSet::new()
-    } else {
-        find_local_tcp_listener_pids(&local_ports)
-    };
-    engine.rule_engine().set_local_proxy_pids(pids);
+    if local_proxies.is_empty() {
+        engine
+            .rule_engine()
+            .set_local_proxy_bindings(HashMap::new());
+        return;
+    }
+    let local_ports: Vec<u16> = local_proxies.iter().map(|p| p.port).collect();
+    let by_port = find_local_tcp_listener_pids_by_port(&local_ports);
+    let mut bindings: HashMap<u32, Option<String>> = HashMap::new();
+    for proxy in local_proxies {
+        let adapter_id = proxy
+            .adapter_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(pids) = by_port.get(&proxy.port) {
+            for &pid in pids {
+                bindings
+                    .entry(pid)
+                    .and_modify(|existing| {
+                        if existing.is_none() && adapter_id.is_some() {
+                            *existing = adapter_id.clone();
+                        }
+                    })
+                    .or_insert_with(|| adapter_id.clone());
+            }
+        }
+    }
+    engine.rule_engine().set_local_proxy_bindings(bindings);
 }
 
 fn build_proxy_endpoint(
     proxy: &Proxy,
     explicit_password: Option<String>,
     credentials: &dyn CredentialStore,
-) -> ProxyEndpoint {
+) -> std::result::Result<ProxyEndpoint, String> {
     let creds = proxy
         .username
         .as_deref()
@@ -1080,12 +1127,26 @@ fn build_proxy_endpoint(
                 password,
             }
         });
-    ProxyEndpoint {
+    let outbound_bind = match proxy
+        .adapter_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(adapter_id) if !proxy.is_local_loopback() => {
+            let adapter = resolve_network_adapter(adapter_id)
+                .ok_or_else(|| format!("network adapter `{adapter_id}` not found"))?;
+            Some(OutboundBind::from_adapter(&adapter)?)
+        }
+        _ => None,
+    };
+    Ok(ProxyEndpoint {
         kind: proxy.kind,
         host: proxy.host.trim().to_string(),
         port: proxy.port,
         credentials: creds,
-    }
+        outbound_bind,
+    })
 }
 
 #[cfg(windows)]
@@ -1342,6 +1403,7 @@ mod tests {
                 port,
                 username: None,
                 credential_key: None,
+                adapter_id: None,
             });
         }
 

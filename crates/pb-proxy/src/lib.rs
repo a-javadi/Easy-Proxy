@@ -1,6 +1,7 @@
 //! Async upstream proxy clients (SOCKS5 RFC 1928/1929 and HTTP CONNECT),
 //! strict proxy URL parsing with credential redaction, health checks, and mock servers.
 
+pub mod bind;
 pub mod health;
 pub mod http_connect;
 pub mod mock_server;
@@ -18,6 +19,7 @@ use thiserror::Error;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+pub use bind::{connect_socket_addr_with_bind, connect_tcp_with_bind, OutboundBind};
 pub use health::test_proxy;
 pub use stream::ProxyStream;
 pub use url_parse::{parse_proxy_url, redact_url, ParsedProxyUrl};
@@ -70,6 +72,7 @@ pub struct ProxyEndpoint {
     pub host: String,
     pub port: u16,
     pub credentials: Option<ProxyCredentials>,
+    pub outbound_bind: Option<OutboundBind>,
 }
 
 #[derive(Debug, Error)]
@@ -101,12 +104,13 @@ pub async fn connect_via_proxy(
     connect_timeout: Duration,
     handshake_timeout: Duration,
 ) -> Result<ProxyStream, ProxyError> {
-    let addr = format_host_port(&endpoint.host, endpoint.port);
-    let stream = timeout(connect_timeout, TcpStream::connect(addr))
-        .await
-        .map_err(|_| ProxyError::Timeout(connect_timeout))??;
-
-    configure_tcp(&stream);
+    let stream = connect_tcp_with_bind(
+        &endpoint.host,
+        endpoint.port,
+        endpoint.outbound_bind.as_ref(),
+        connect_timeout,
+    )
+    .await?;
 
     match endpoint.kind {
         ProxyKind::Socks5 => {
@@ -124,15 +128,6 @@ pub async fn connect_via_proxy(
         )
         .await
         .map_err(|_| ProxyError::Timeout(handshake_timeout))?,
-    }
-}
-
-fn format_host_port(host: &str, port: u16) -> String {
-    let trimmed = host.trim().trim_matches(['[', ']']);
-    if trimmed.contains(':') {
-        format!("[{trimmed}]:{port}")
-    } else {
-        format!("{trimmed}:{port}")
     }
 }
 

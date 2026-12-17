@@ -3,6 +3,7 @@
 //! Run Easy-Proxy day-to-day from a JSON config file with `pb-cli run --config config.json`,
 //! or launch mock proxies, validate configs, test proxies, and run local benchmarks.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::panic::{self, AssertUnwindSafe};
@@ -23,7 +24,7 @@ use pb_intercept::packet::{
     TCP_FLAG_ACK, TCP_FLAG_RST, TCP_FLAG_SYN,
 };
 use pb_intercept::{MockConnOutcome, MockInterceptor};
-use pb_procinfo::{find_local_tcp_listener_pids, list_grouped_processes, ProcessMonitor};
+use pb_procinfo::{find_local_tcp_listener_pids_by_port, list_grouped_processes, ProcessMonitor};
 use pb_proxy::http_connect::{
     parse_connect_response, parse_connect_status_line, HttpConnectParse, MAX_RESPONSE_HEADER_BYTES,
 };
@@ -205,6 +206,7 @@ async fn main() -> Result<()> {
                 host: parsed.host,
                 port: parsed.port,
                 credentials: parsed.credentials,
+                outbound_bind: None,
             };
             let health = test_proxy(&ep, &test_url, Duration::from_secs(timeout_secs)).await;
             println!(
@@ -457,14 +459,41 @@ async fn run_engine(
 
 fn refresh_loop_guard(engine: &Engine) {
     let cfg = engine.current_config();
-    let local_ports: Vec<u16> = cfg
+    let local_proxies: Vec<&Proxy> = cfg
         .proxies
         .iter()
         .filter(|p| p.is_local_loopback())
-        .map(|p| p.port)
         .collect();
-    let pids = find_local_tcp_listener_pids(&local_ports);
-    engine.rule_engine().set_local_proxy_pids(pids);
+    if local_proxies.is_empty() {
+        engine
+            .rule_engine()
+            .set_local_proxy_bindings(HashMap::new());
+        return;
+    }
+    let local_ports: Vec<u16> = local_proxies.iter().map(|p| p.port).collect();
+    let by_port = find_local_tcp_listener_pids_by_port(&local_ports);
+    let mut bindings: HashMap<u32, Option<String>> = HashMap::new();
+    for proxy in local_proxies {
+        let adapter_id = proxy
+            .adapter_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(pids) = by_port.get(&proxy.port) {
+            for &pid in pids {
+                bindings
+                    .entry(pid)
+                    .and_modify(|existing| {
+                        if existing.is_none() && adapter_id.is_some() {
+                            *existing = adapter_id.clone();
+                        }
+                    })
+                    .or_insert_with(|| adapter_id.clone());
+            }
+        }
+    }
+    engine.rule_engine().set_local_proxy_bindings(bindings);
 }
 
 fn file_mtime(path: &PathBuf) -> Option<SystemTime> {
@@ -513,6 +542,7 @@ async fn bench_relay_throughput(megabytes: usize) -> Result<()> {
         port: mock_socks.addr.port(),
         username: None,
         credential_key: None,
+        adapter_id: None,
     });
     cfg.apps.push(AppEntry {
         id: Uuid::new_v4(),
@@ -580,6 +610,7 @@ fn bench_rule_engine(iterations: u64) -> Result<()> {
         port: 10808,
         username: None,
         credential_key: None,
+        adapter_id: None,
     });
     cfg.proxies.push(Proxy {
         id: p2,
@@ -589,6 +620,7 @@ fn bench_rule_engine(iterations: u64) -> Result<()> {
         port: 8080,
         username: None,
         credential_key: None,
+        adapter_id: None,
     });
     cfg.apps.push(AppEntry {
         id: app_id,

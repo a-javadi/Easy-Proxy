@@ -8,16 +8,20 @@
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
 use chrono::Utc;
 use pb_core::{
-    Config, ConnEvent, ConnState, DomainMode, Event, EventSink, FlowTable, RelayPeerKey, Target,
+    Config, ConnEvent, ConnState, DomainMode, Event, EventSink, FlowTable, FlowTarget,
+    NetworkAdapterInfo, RelayPeerKey, Target,
 };
-use pb_proxy::{connect_via_proxy, ProxyCredentials, ProxyEndpoint, ProxyTarget};
+use pb_proxy::{
+    connect_socket_addr_with_bind, connect_via_proxy, OutboundBind, ProxyCredentials,
+    ProxyEndpoint, ProxyStream, ProxyTarget,
+};
 use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
 use tokio::io::{copy_bidirectional, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -135,6 +139,7 @@ impl RelayServer {
             relay_cfg: self.relay_cfg,
             stats: self.stats,
             sem,
+            adapter_cache: AdapterCache::default(),
         });
 
         let v6_task = self.listener_v6.map(|l6| {
@@ -151,6 +156,31 @@ impl RelayServer {
     }
 }
 
+#[derive(Default)]
+struct AdapterCache {
+    cached: Mutex<Option<(Instant, Vec<NetworkAdapterInfo>)>>,
+}
+
+impl AdapterCache {
+    fn resolve(&self, adapter_id: &str) -> Result<OutboundBind, String> {
+        let mut guard = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_refresh = guard
+            .as_ref()
+            .is_none_or(|(ts, _)| ts.elapsed() >= Duration::from_secs(2));
+        if needs_refresh {
+            let list = pb_procinfo::list_network_adapters();
+            *guard = Some((Instant::now(), list));
+        }
+        let adapter = guard
+            .as_ref()
+            .and_then(|(_, list)| list.iter().find(|a| a.id == adapter_id));
+        match adapter {
+            Some(info) => OutboundBind::from_adapter(info),
+            None => Err(format!("network adapter `{adapter_id}` not found")),
+        }
+    }
+}
+
 struct RelayCtx {
     flows: Arc<FlowTable>,
     config: Arc<ArcSwap<Config>>,
@@ -159,6 +189,7 @@ struct RelayCtx {
     relay_cfg: RelayConfig,
     stats: Arc<RelayStats>,
     sem: Arc<Semaphore>,
+    adapter_cache: AdapterCache,
 }
 
 async fn accept_loop(
@@ -228,7 +259,7 @@ async fn handle_connection(mut client: TcpStream, peer_addr: SocketAddr, ctx: Ar
 
     let cfg = ctx.config.load();
     let orig_dst = flow.orig_dst();
-    let target_enum = Target::Proxy(flow.proxy_id);
+    let target_enum = flow.target.to_target();
 
     // 1. Optional read-only domain sniffing (SNI / HTTP Host)
     let sniffed = if cfg.settings.domain_mode == DomainMode::Auto {
@@ -260,40 +291,45 @@ async fn handle_connection(mut client: TcpStream, peer_addr: SocketAddr, ctx: Ar
         exe: flow.exe.clone(),
         dst: orig_dst,
         domain: sniffed.domain.clone(),
-        target: target_enum,
+        target: target_enum.clone(),
         state: ConnState::Opened,
         bytes_up: 0,
         bytes_down: 0,
         error: None,
     }));
 
-    // 2. Resolve upstream proxy endpoint
-    let endpoint = resolve_proxy_endpoint(&cfg, flow.proxy_id, ctx.credentials.as_ref());
-    let Some(endpoint) = endpoint else {
-        ctx.stats.upstream_failed.fetch_add(1, Ordering::Relaxed);
-        ctx.stats.active_connections.fetch_sub(1, Ordering::Relaxed);
-        emit_failed(
-            &ctx.events,
-            &flow,
-            orig_dst,
-            sniffed.domain,
-            "configured proxy not found",
-        );
-        if cfg.settings.fail_closed {
-            reset_and_drop(client);
+    // 2. Connect upstream (either through an upstream proxy or directly out a bound NIC)
+    let upstream_res: Result<ProxyStream, String> = match &flow.target {
+        FlowTarget::Proxy(proxy_id) => {
+            match resolve_proxy_endpoint(
+                &cfg,
+                *proxy_id,
+                ctx.credentials.as_ref(),
+                &ctx.adapter_cache,
+            ) {
+                Ok(endpoint) => connect_via_proxy(
+                    &endpoint,
+                    &proxy_target,
+                    ctx.relay_cfg.connect_timeout,
+                    ctx.relay_cfg.handshake_timeout,
+                )
+                .await
+                .map_err(|err| err.to_string()),
+                Err(err) => Err(err),
+            }
         }
-        return;
+        FlowTarget::Adapter(adapter_id) => match ctx.adapter_cache.resolve(adapter_id) {
+            Ok(bind) => {
+                connect_socket_addr_with_bind(orig_dst, Some(&bind), ctx.relay_cfg.connect_timeout)
+                    .await
+                    .map(|stream| ProxyStream::new(stream, Vec::new()))
+                    .map_err(|err| err.to_string())
+            }
+            Err(err) => Err(err),
+        },
     };
 
-    // 3. Connect through upstream proxy
-    let mut upstream = match connect_via_proxy(
-        &endpoint,
-        &proxy_target,
-        ctx.relay_cfg.connect_timeout,
-        ctx.relay_cfg.handshake_timeout,
-    )
-    .await
-    {
+    let mut upstream = match upstream_res {
         Ok(s) => s,
         Err(err) => {
             ctx.stats.upstream_failed.fetch_add(1, Ordering::Relaxed);
@@ -301,9 +337,10 @@ async fn handle_connection(mut client: TcpStream, peer_addr: SocketAddr, ctx: Ar
             emit_failed(
                 &ctx.events,
                 &flow,
+                &target_enum,
                 orig_dst,
                 sniffed.domain,
-                &err.to_string(),
+                &err,
             );
             // Fail-closed (Section 9.1): send TCP RST to client; NEVER fall back to direct!
             if cfg.settings.fail_closed {
@@ -322,6 +359,7 @@ async fn handle_connection(mut client: TcpStream, peer_addr: SocketAddr, ctx: Ar
             emit_failed(
                 &ctx.events,
                 &flow,
+                &target_enum,
                 orig_dst,
                 sniffed.domain,
                 &format!("replay write failed: {err}"),
@@ -385,8 +423,13 @@ fn resolve_proxy_endpoint(
     cfg: &Config,
     proxy_id: Uuid,
     credentials: &dyn CredentialStore,
-) -> Option<ProxyEndpoint> {
-    let p = cfg.proxies.iter().find(|p| p.id == proxy_id)?;
+    adapter_cache: &AdapterCache,
+) -> Result<ProxyEndpoint, String> {
+    let p = cfg
+        .proxies
+        .iter()
+        .find(|p| p.id == proxy_id)
+        .ok_or_else(|| "configured proxy not found".to_string())?;
     let creds = p.username.as_ref().map(|u| {
         let pass = p
             .credential_key
@@ -398,17 +441,25 @@ fn resolve_proxy_endpoint(
             password: pass,
         }
     });
-    Some(ProxyEndpoint {
+    // Loopback proxies bind the proxy child/local listener's outbound sockets in RuleEngine,
+    // not the relay->loopback hop itself.
+    let outbound_bind = match p.adapter_id.as_deref() {
+        Some(adapter_id) if !p.is_local_loopback() => Some(adapter_cache.resolve(adapter_id)?),
+        _ => None,
+    };
+    Ok(ProxyEndpoint {
         kind: p.kind,
         host: p.host.clone(),
         port: p.port,
         credentials: creds,
+        outbound_bind,
     })
 }
 
 fn emit_failed(
     events: &EventSink,
     flow: &pb_core::FlowEntry,
+    target: &Target,
     orig_dst: SocketAddr,
     domain: Option<String>,
     err: &str,
@@ -421,7 +472,7 @@ fn emit_failed(
         exe: flow.exe.clone(),
         dst: orig_dst,
         domain,
-        target: Target::Proxy(flow.proxy_id),
+        target: target.clone(),
         state: ConnState::Failed,
         bytes_up: 0,
         bytes_down: 0,

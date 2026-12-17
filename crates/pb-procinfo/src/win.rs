@@ -20,21 +20,25 @@ use ferrisetw::provider::Provider;
 use ferrisetw::schema_locator::SchemaLocator;
 use ferrisetw::trace::{TraceTrait, UserTrace};
 use ferrisetw::EventRecord;
-use pb_core::{normalize_exe_path, ProcessTracker};
+use pb_core::{normalize_exe_path, NetworkAdapterInfo, NetworkAdapterKind, ProcessTracker};
 use tracing::{debug, info, warn};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR,
+    CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE,
+    INVALID_HANDLE_VALUE, NO_ERROR,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, SelectObject, BITMAP,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
 };
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
+    GetAdaptersAddresses, GetExtendedTcpTable, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX,
+    IP_ADAPTER_ADDRESSES_LH, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
     MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, TCP_TABLE_OWNER_PID_LISTENER,
 };
-use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows::Win32::Networking::WinSock::{
+    AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
+};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, QueryDosDeviceW, VerQueryValueW,
@@ -394,8 +398,17 @@ fn lookup_tcp_v6_pid(local_port: u16, remote_ip: Ipv6Addr, remote_port: u16) -> 
 /// Used by the RuleEngine loop guard (Section 7 rule 1 & Scenario S6).
 pub fn find_local_tcp_listener_pids(ports: &[u16]) -> HashSet<u32> {
     let mut pids = HashSet::new();
+    for port_pids in find_local_tcp_listener_pids_by_port(ports).into_values() {
+        pids.extend(port_pids);
+    }
+    pids
+}
+
+/// Discovers local TCP listener PIDs grouped by listening port (IPv4 + IPv6 loopback/unspecified).
+pub fn find_local_tcp_listener_pids_by_port(ports: &[u16]) -> HashMap<u16, HashSet<u32>> {
+    let mut by_port: HashMap<u16, HashSet<u32>> = HashMap::new();
     if ports.is_empty() {
-        return pids;
+        return by_port;
     }
     let port_set: HashSet<u16> = ports.iter().copied().collect();
 
@@ -422,7 +435,7 @@ pub fn find_local_tcp_listener_pids(ports: &[u16]) -> HashSet<u32> {
                             && row.dwOwningPid != 0
                             && row.dwOwningPid != 4
                         {
-                            pids.insert(row.dwOwningPid);
+                            by_port.entry(lp).or_default().insert(row.dwOwningPid);
                         }
                     }
                 }
@@ -453,7 +466,7 @@ pub fn find_local_tcp_listener_pids(ports: &[u16]) -> HashSet<u32> {
                             && row.dwOwningPid != 0
                             && row.dwOwningPid != 4
                         {
-                            pids.insert(row.dwOwningPid);
+                            by_port.entry(lp).or_default().insert(row.dwOwningPid);
                         }
                     }
                 }
@@ -461,7 +474,7 @@ pub fn find_local_tcp_listener_pids(ports: &[u16]) -> HashSet<u32> {
         }
     }
 
-    pids
+    by_port
 }
 
 fn fetch_tcp_table(
@@ -968,9 +981,270 @@ fn hicon_to_png_data_url(icon: HICON) -> Option<String> {
     result
 }
 
+/// Enumerates Windows network adapters (`GetAdaptersAddresses`) suitable for UI display
+/// and outbound interface binding.
+pub fn list_network_adapters() -> Vec<NetworkAdapterInfo> {
+    const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
+    const IF_TYPE_PPP: u32 = 23;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    const IF_TYPE_PROP_VIRTUAL: u32 = 53;
+    const IF_TYPE_IEEE80211: u32 = 71;
+    const IF_TYPE_TUNNEL: u32 = 131;
+
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_INCLUDE_PREFIX;
+    let mut size: u32 = 16 * 1024;
+    let mut buf: Vec<u8> = Vec::new();
+
+    for _ in 0..4 {
+        buf.resize(size as usize, 0);
+        // SAFETY: `buf` is at least `size` writable bytes; `GetAdaptersAddresses` writes linked
+        // `IP_ADAPTER_ADDRESSES_LH` nodes aligned within `buf`.
+        let ret = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC.0 as u32,
+                flags,
+                None,
+                Some(buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>()),
+                &mut size,
+            )
+        };
+        if ret == NO_ERROR.0 {
+            break;
+        }
+        if ret != ERROR_BUFFER_OVERFLOW.0 {
+            warn!(error = ret, "GetAdaptersAddresses failed");
+            return Vec::new();
+        }
+    }
+
+    if buf.is_empty() || size == 0 {
+        return Vec::new();
+    }
+
+    let mut adapters = Vec::new();
+    let mut cur = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+
+    while !cur.is_null() {
+        // SAFETY: Every pointer in the linked list returned by `GetAdaptersAddresses` resides inside `buf`.
+        let aa = unsafe { &*cur };
+        cur = aa.Next;
+
+        if aa.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+            continue;
+        }
+
+        let id = unsafe {
+            if aa.AdapterName.0.is_null() {
+                String::new()
+            } else {
+                std::ffi::CStr::from_ptr(aa.AdapterName.0.cast())
+                    .to_string_lossy()
+                    .trim()
+                    .to_string()
+            }
+        };
+        if id.is_empty() {
+            continue;
+        }
+
+        let name = unsafe { pwstr_to_string(aa.FriendlyName) };
+        let description = unsafe { pwstr_to_string(aa.Description) };
+        if name.is_empty() {
+            continue;
+        }
+
+        let mut v4_list: Vec<Ipv4Addr> = Vec::new();
+        let mut v6_list: Vec<Ipv6Addr> = Vec::new();
+        let mut ucast = aa.FirstUnicastAddress;
+        while !ucast.is_null() {
+            // SAFETY: Linked list inside `buf`.
+            let ua = unsafe { &*ucast };
+            ucast = ua.Next;
+            if let Some(ip) =
+                unsafe { sockaddr_to_ip(ua.Address.lpSockaddr, ua.Address.iSockaddrLength) }
+            {
+                match ip {
+                    IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => v4_list.push(v4),
+                    IpAddr::V6(v6) if !v6.is_loopback() && !v6.is_unspecified() => v6_list.push(v6),
+                    _ => {}
+                }
+            }
+        }
+        v4_list.sort_by_key(|ip| ip.is_link_local());
+        v6_list.sort_by_key(|ip| ip.is_unicast_link_local());
+        v4_list.dedup();
+        v6_list.dedup();
+
+        let mut gateways: Vec<String> = Vec::new();
+        let mut gw = aa.FirstGatewayAddress;
+        while !gw.is_null() {
+            // SAFETY: Linked list inside `buf`.
+            let g = unsafe { &*gw };
+            gw = g.Next;
+            if let Some(ip) =
+                unsafe { sockaddr_to_ip(g.Address.lpSockaddr, g.Address.iSockaddrLength) }
+            {
+                if !ip.is_unspecified() {
+                    let s = ip.to_string();
+                    if !gateways.contains(&s) {
+                        gateways.push(s);
+                    }
+                }
+            }
+        }
+
+        let desc_lower = description.to_ascii_lowercase();
+        let name_lower = name.to_ascii_lowercase();
+        let looks_virtual = matches!(
+            aa.IfType,
+            IF_TYPE_TUNNEL | IF_TYPE_PROP_VIRTUAL | IF_TYPE_PPP
+        ) || [
+            "tap-",
+            "tap ",
+            "tun",
+            "sing-tun",
+            "wireguard",
+            "wintun",
+            "openvpn",
+            "tailscale",
+            "zerotier",
+            "virtual",
+            "vmware",
+            "virtualbox",
+            "hyper-v",
+            "vethernet",
+            "npcap",
+            "miniport",
+            "kernel debug",
+            "teredo",
+            "isatap",
+            "6to4",
+        ]
+        .iter()
+        .any(|pat| desc_lower.contains(pat) || name_lower.contains(pat));
+
+        let is_os_pseudo_miniport = [
+            "wi-fi direct virtual",
+            "kernel debug",
+            "wan miniport",
+            "teredo",
+            "isatap",
+            "6to4",
+            "npcap loopback",
+        ]
+        .iter()
+        .any(|pat| desc_lower.contains(pat));
+
+        let has_routable_v4 = v4_list.iter().any(|ip| !ip.is_link_local());
+        if is_os_pseudo_miniport && gateways.is_empty() && !has_routable_v4 {
+            continue;
+        }
+
+        let kind = if looks_virtual {
+            NetworkAdapterKind::Virtual
+        } else if aa.IfType == IF_TYPE_IEEE80211 {
+            NetworkAdapterKind::Wifi
+        } else if aa.IfType == IF_TYPE_ETHERNET_CSMACD {
+            NetworkAdapterKind::Ethernet
+        } else {
+            NetworkAdapterKind::Other
+        };
+
+        // SAFETY: Reading `IfIndex` union variant inside `IP_ADAPTER_ADDRESSES_LH`.
+        let raw_if4 = unsafe { aa.Anonymous1.Anonymous.IfIndex };
+        let if_index_v4 = (raw_if4 != 0).then_some(raw_if4);
+        let if_index_v6 = (aa.Ipv6IfIndex != 0).then_some(aa.Ipv6IfIndex);
+        let is_up = aa.OperStatus.0 == 1;
+
+        adapters.push(NetworkAdapterInfo {
+            id,
+            name,
+            description,
+            kind,
+            is_up,
+            is_virtual: looks_virtual,
+            if_index_v4,
+            if_index_v6,
+            ipv4_addrs: v4_list.into_iter().map(|ip| ip.to_string()).collect(),
+            ipv6_addrs: v6_list.into_iter().map(|ip| ip.to_string()).collect(),
+            gateways,
+        });
+    }
+
+    adapters.sort_by(|a, b| {
+        (
+            !a.is_up,
+            a.gateways.is_empty(),
+            a.is_virtual,
+            a.name.to_lowercase(),
+        )
+            .cmp(&(
+                !b.is_up,
+                b.gateways.is_empty(),
+                b.is_virtual,
+                b.name.to_lowercase(),
+            ))
+    });
+    adapters
+}
+
+/// Looks up one active/configured network adapter by its GUID `adapter_id` (case-insensitive).
+pub fn resolve_network_adapter(adapter_id: &str) -> Option<NetworkAdapterInfo> {
+    let needle = adapter_id.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    list_network_adapters()
+        .into_iter()
+        .find(|a| a.id.eq_ignore_ascii_case(needle))
+}
+
+unsafe fn pwstr_to_string(ptr: PWSTR) -> String {
+    if ptr.0.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while *ptr.0.add(len) != 0 && len < 2048 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(ptr.0, len))
+        .trim()
+        .to_string()
+}
+
+unsafe fn sockaddr_to_ip(
+    sockaddr: *const windows::Win32::Networking::WinSock::SOCKADDR,
+    len: i32,
+) -> Option<IpAddr> {
+    if sockaddr.is_null() || len < std::mem::size_of::<u16>() as i32 {
+        return None;
+    }
+    let sa = &*sockaddr;
+    if sa.sa_family == AF_INET && len >= std::mem::size_of::<SOCKADDR_IN>() as i32 {
+        let sin = &*sockaddr.cast::<SOCKADDR_IN>();
+        return Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
+            sin.sin_addr.S_un.S_addr,
+        ))));
+    }
+    if sa.sa_family == AF_INET6 && len >= std::mem::size_of::<SOCKADDR_IN6>() as i32 {
+        let sin6 = &*sockaddr.cast::<SOCKADDR_IN6>();
+        return Some(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.u.Byte)));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn can_list_network_adapters_on_windows() {
+        let adapters = list_network_adapters();
+        for adapter in &adapters {
+            assert!(!adapter.id.is_empty());
+            assert!(!adapter.name.is_empty());
+        }
+    }
 
     #[test]
     fn can_snapshot_current_process_on_windows() {

@@ -270,11 +270,37 @@ impl Engine {
                 .and_then(|k| self.credentials.get_password(k))
                 .unwrap_or_default(),
         });
+        let outbound_bind = match p.adapter_id.as_deref() {
+            Some(adapter_id) if !p.is_local_loopback() => {
+                match pb_procinfo::resolve_network_adapter(adapter_id)
+                    .ok_or_else(|| format!("network adapter `{adapter_id}` not found"))
+                    .and_then(|info| pb_proxy::OutboundBind::from_adapter(&info))
+                {
+                    Ok(bind) => Some(bind),
+                    Err(err) => {
+                        let health = ProxyHealth {
+                            state: ProxyHealthState::Down,
+                            ok: false,
+                            latency_ms: None,
+                            error: Some(err),
+                            checked_at: Utc::now(),
+                        };
+                        self.events.emit(Event::ProxyHealth {
+                            id,
+                            health: health.clone(),
+                        });
+                        return health;
+                    }
+                }
+            }
+            _ => None,
+        };
         let ep = ProxyEndpoint {
             kind: p.kind,
             host: p.host.clone(),
             port: p.port,
             credentials: creds,
+            outbound_bind,
         };
         let health = test_proxy(&ep, &cfg.settings.test_url, Duration::from_secs(10)).await;
         self.events.emit(Event::ProxyHealth {

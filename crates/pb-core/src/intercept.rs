@@ -18,12 +18,16 @@ pub struct NewConn {
 }
 
 /// Decision returned by the rule engine on the interceptor hot path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Direct,
     Block,
     Proxy {
         proxy_id: Uuid,
+        app_id: Option<Uuid>,
+    },
+    Adapter {
+        adapter_id: String,
         app_id: Option<Uuid>,
     },
 }

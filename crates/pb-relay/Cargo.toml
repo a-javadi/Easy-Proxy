@@ -11,6 +11,7 @@ arc-swap.workspace = true
 chrono.workspace = true
 dashmap.workspace = true
 pb-core = { path = "../pb-core" }
+pb-procinfo = { path = "../pb-procinfo" }
 pb-proxy = { path = "../pb-proxy" }
 socket2.workspace = true
 thiserror.workspace = true

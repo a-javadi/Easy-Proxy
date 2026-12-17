@@ -92,6 +92,7 @@ mod windows_e2e {
             port: mock_socks.addr.port(),
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_id,
@@ -165,6 +166,7 @@ mod windows_e2e {
                     port: 1,
                     username: Some("u".into()),
                     credential_key: None,
+                    adapter_id: None,
                 },
                 Some("draft-pw".into()),
                 "http://127.0.0.1:1/".into(),

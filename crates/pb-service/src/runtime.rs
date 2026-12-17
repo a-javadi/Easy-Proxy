@@ -14,8 +14,12 @@ use pb_core::{
     ProcessTracker, Proxy, ProxyHealth, ProxyHealthState, UpdatePhase, UpdateProgress,
 };
 use pb_intercept::MockInterceptor;
-use pb_procinfo::{find_local_tcp_listener_pids, is_elevated, ProcessMonitor};
-use pb_proxy::{test_proxy as run_proxy_health_check, ProxyCredentials, ProxyEndpoint};
+use pb_procinfo::{
+    find_local_tcp_listener_pids_by_port, is_elevated, resolve_network_adapter, ProcessMonitor,
+};
+use pb_proxy::{
+    test_proxy as run_proxy_health_check, OutboundBind, ProxyCredentials, ProxyEndpoint,
+};
 use pb_relay::{CredentialStore, Engine, RelayConfig};
 use tokio::sync::{broadcast, watch, Mutex as AsyncMutex, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
@@ -342,8 +346,23 @@ impl ServiceRuntime {
                     }
                     return Err(err);
                 }
-                let pw = password.take();
-                let mut ep = build_proxy_endpoint(&proxy, pw, self.credentials.as_ref());
+                let mut pw = password.take();
+                let mut ep =
+                    match build_proxy_endpoint(&proxy, pw.take(), self.credentials.as_ref()) {
+                        Ok(ep) => ep,
+                        Err(err) => {
+                            if let Some(ref mut raw) = password {
+                                scrub_string(raw);
+                            }
+                            return Ok(RpcValue::ProxyHealth(ProxyHealth {
+                                state: ProxyHealthState::Down,
+                                ok: false,
+                                latency_ms: None,
+                                error: Some(err),
+                                checked_at: Utc::now(),
+                            }));
+                        }
+                    };
                 let health = run_proxy_health_check(&ep, &test_url, PROXY_HEALTH_TIMEOUT).await;
                 if let Some(ref mut creds) = ep.credentials {
                     scrub_string(&mut creds.password);
@@ -506,12 +525,23 @@ impl ServiceRuntime {
             };
         };
 
-        let mut ep = build_proxy_endpoint(p, None, self.credentials.as_ref());
-        let health =
-            run_proxy_health_check(&ep, &cfg.settings.test_url, PROXY_HEALTH_TIMEOUT).await;
-        if let Some(ref mut creds) = ep.credentials {
-            scrub_string(&mut creds.password);
-        }
+        let health = match build_proxy_endpoint(p, None, self.credentials.as_ref()) {
+            Ok(mut ep) => {
+                let h =
+                    run_proxy_health_check(&ep, &cfg.settings.test_url, PROXY_HEALTH_TIMEOUT).await;
+                if let Some(ref mut creds) = ep.credentials {
+                    scrub_string(&mut creds.password);
+                }
+                h
+            }
+            Err(err) => ProxyHealth {
+                state: ProxyHealthState::Down,
+                ok: false,
+                latency_ms: None,
+                error: Some(err),
+                checked_at: Utc::now(),
+            },
+        };
         self.proxy_health.insert(id, health.clone());
         self.events.emit(Event::ProxyHealth {
             id,
@@ -537,13 +567,27 @@ impl ServiceRuntime {
                 let Ok(_permit) = sem_ref.acquire_owned().await else {
                     return None;
                 };
-                let mut ep = build_proxy_endpoint(&proxy, None, creds_ref.as_ref());
-                let health =
-                    run_proxy_health_check(&ep, &cfg_ref.settings.test_url, PROXY_HEALTH_TIMEOUT)
+                let health = match build_proxy_endpoint(&proxy, None, creds_ref.as_ref()) {
+                    Ok(mut ep) => {
+                        let h = run_proxy_health_check(
+                            &ep,
+                            &cfg_ref.settings.test_url,
+                            PROXY_HEALTH_TIMEOUT,
+                        )
                         .await;
-                if let Some(ref mut creds) = ep.credentials {
-                    scrub_string(&mut creds.password);
-                }
+                        if let Some(ref mut creds) = ep.credentials {
+                            scrub_string(&mut creds.password);
+                        }
+                        h
+                    }
+                    Err(err) => ProxyHealth {
+                        state: ProxyHealthState::Down,
+                        ok: false,
+                        latency_ms: None,
+                        error: Some(err),
+                        checked_at: Utc::now(),
+                    },
+                };
                 cache_ref.insert(proxy.id, health.clone());
                 events_ref.emit(Event::ProxyHealth {
                     id: proxy.id,
@@ -580,25 +624,48 @@ impl Drop for ServiceRuntime {
 }
 
 fn refresh_loop_guard_for_engine(engine: &Engine, cfg: &Config) {
-    let local_ports: Vec<u16> = cfg
+    let local_proxies: Vec<&Proxy> = cfg
         .proxies
         .iter()
         .filter(|p| p.is_local_loopback())
-        .map(|p| p.port)
         .collect();
-    let pids = if local_ports.is_empty() {
-        HashSet::new()
-    } else {
-        find_local_tcp_listener_pids(&local_ports)
-    };
-    engine.rule_engine().set_local_proxy_pids(pids);
+    if local_proxies.is_empty() {
+        engine
+            .rule_engine()
+            .set_local_proxy_bindings(HashMap::new());
+        return;
+    }
+    let local_ports: Vec<u16> = local_proxies.iter().map(|p| p.port).collect();
+    let by_port = find_local_tcp_listener_pids_by_port(&local_ports);
+    let mut bindings: HashMap<u32, Option<String>> = HashMap::new();
+    for proxy in local_proxies {
+        let adapter_id = proxy
+            .adapter_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(pids) = by_port.get(&proxy.port) {
+            for &pid in pids {
+                bindings
+                    .entry(pid)
+                    .and_modify(|existing| {
+                        if existing.is_none() && adapter_id.is_some() {
+                            *existing = adapter_id.clone();
+                        }
+                    })
+                    .or_insert_with(|| adapter_id.clone());
+            }
+        }
+    }
+    engine.rule_engine().set_local_proxy_bindings(bindings);
 }
 
 fn build_proxy_endpoint(
     proxy: &Proxy,
     explicit_password: Option<String>,
     credentials: &dyn CredentialStore,
-) -> ProxyEndpoint {
+) -> std::result::Result<ProxyEndpoint, String> {
     let creds = proxy
         .username
         .as_deref()
@@ -618,12 +685,26 @@ fn build_proxy_endpoint(
                 password,
             }
         });
-    ProxyEndpoint {
+    let outbound_bind = match proxy
+        .adapter_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(adapter_id) if !proxy.is_local_loopback() => {
+            let adapter = resolve_network_adapter(adapter_id)
+                .ok_or_else(|| format!("network adapter `{adapter_id}` not found"))?;
+            Some(OutboundBind::from_adapter(&adapter)?)
+        }
+        _ => None,
+    };
+    Ok(ProxyEndpoint {
         kind: proxy.kind,
         host: proxy.host.trim().to_string(),
         port: proxy.port,
         credentials: creds,
-    }
+        outbound_bind,
+    })
 }
 
 fn validate_proxy_for_test(proxy: &Proxy) -> std::result::Result<(), RpcError> {
@@ -912,6 +993,7 @@ mod tests {
             port: mock_socks.addr.port(),
             username: Some("alice".into()),
             credential_key: Some("proxy:1".into()),
+            adapter_id: None,
         });
         cfg.proxies.push(Proxy {
             id: dead_id,
@@ -921,6 +1003,7 @@ mod tests {
             port: 1,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_id,
@@ -1024,6 +1107,7 @@ mod tests {
                     port: 8080,
                     username: None,
                     credential_key: None,
+                    adapter_id: None,
                 },
                 password: Some("draft-secret".into()),
                 test_url: "http://127.0.0.1:1/".into(),

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Result};
 use pb_core::flow::FlowInsert;
-use pb_core::{Decision, InterceptCtx, InterceptHandle, Interceptor, NewConn};
+use pb_core::{Decision, FlowTarget, InterceptCtx, InterceptHandle, Interceptor, NewConn};
 use tokio::net::TcpStream;
 
 #[derive(Debug)]
@@ -74,37 +74,37 @@ impl MockInterceptor {
             dst: orig_dst,
         });
 
-        match decision {
-            Decision::Direct => Ok(MockConnOutcome::Direct),
-            Decision::Block => Ok(MockConnOutcome::Blocked),
-            Decision::Proxy { proxy_id, app_id } => {
-                // Bind an unbound local loopback socket first so we know its ephemeral port
-                // BEFORE connecting to the relay (eliminating any race with `RelayServer::accept`).
-                let sock = tokio::net::TcpSocket::new_v4()?;
-                sock.bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))?;
-                let local_port = sock.local_addr()?.port();
+        let (flow_target, app_id) = match decision {
+            Decision::Direct => return Ok(MockConnOutcome::Direct),
+            Decision::Block => return Ok(MockConnOutcome::Blocked),
+            Decision::Proxy { proxy_id, app_id } => (FlowTarget::Proxy(proxy_id), app_id),
+            Decision::Adapter { adapter_id, app_id } => (FlowTarget::Adapter(adapter_id), app_id),
+        };
+        // Bind an unbound local loopback socket first so we know its ephemeral port
+        // BEFORE connecting to the relay (eliminating any race with `RelayServer::accept`).
+        let sock = tokio::net::TcpSocket::new_v4()?;
+        sock.bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))?;
+        let local_port = sock.local_addr()?.port();
 
-                flows.insert(FlowInsert {
-                    client_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                    client_port: local_port,
-                    dst_ip: orig_dst.ip(),
-                    dst_port: orig_dst.port(),
-                    relay_peer_ip_override: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                    pid,
-                    app_id,
-                    proxy_id,
-                    exe: exe.to_string(),
-                });
+        flows.insert(FlowInsert {
+            client_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            client_port: local_port,
+            dst_ip: orig_dst.ip(),
+            dst_port: orig_dst.port(),
+            relay_peer_ip_override: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            pid,
+            app_id,
+            target: flow_target,
+            exe: exe.to_string(),
+        });
 
-                let stream = sock
-                    .connect(SocketAddr::new(
-                        IpAddr::V4(Ipv4Addr::LOCALHOST),
-                        relay_port_v4,
-                    ))
-                    .await?;
-                Ok(MockConnOutcome::Proxied(stream))
-            }
-        }
+        let stream = sock
+            .connect(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                relay_port_v4,
+            ))
+            .await?;
+        Ok(MockConnOutcome::Proxied(stream))
     }
 }
 
@@ -190,6 +190,7 @@ mod tests {
             port: mock_socks.addr.port(),
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_dead,
@@ -199,6 +200,7 @@ mod tests {
             port: 1, // unreachable
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -336,6 +338,7 @@ mod tests {
             port: mock_socks.addr.port(),
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.settings.default_target = Target::Proxy(p_default);
         cfg.apps.push(AppEntry {

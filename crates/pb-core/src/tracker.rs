@@ -505,17 +505,17 @@ fn build_child_node(
     let override_rule_id = direct_rule.map(|r| r.id);
 
     let effective_target = if let Some(ga) = global_app {
-        ga.target
+        ga.target.clone()
     } else if !app.include_children {
-        cfg.settings.default_target
+        cfg.settings.default_target.clone()
     } else if let Some(dr) = direct_rule {
-        dr.target
+        dr.target.clone()
     } else if let Some(ir) =
         inherited_rule_id.and_then(|rid| app.child_rules.iter().find(|r| r.id == rid))
     {
-        ir.target
+        ir.target.clone()
     } else {
-        app.target
+        app.target.clone()
     };
 
     let display_name = direct_rule
@@ -872,6 +872,7 @@ mod tests {
             port: 10808,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.apps.push(codex.clone());
 
@@ -1000,6 +1001,7 @@ mod tests {
             port: 10808,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_global,
@@ -1009,6 +1011,7 @@ mod tests {
             port: 10809,
             username: None,
             credential_key: None,
+            adapter_id: None,
         });
         cfg.apps.push(codex.clone());
         cfg.apps.push(git_global.clone());

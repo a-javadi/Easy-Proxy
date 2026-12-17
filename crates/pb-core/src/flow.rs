@@ -44,6 +44,21 @@ impl FlowState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlowTarget {
+    Proxy(Uuid),
+    Adapter(String),
+}
+
+impl FlowTarget {
+    pub fn to_target(&self) -> crate::config::Target {
+        match self {
+            Self::Proxy(id) => crate::config::Target::Proxy(*id),
+            Self::Adapter(id) => crate::config::Target::Adapter(id.clone()),
+        }
+    }
+}
+
 pub struct FlowEntry {
     pub id: u64,
     pub client_ip: IpAddr,
@@ -54,7 +69,7 @@ pub struct FlowEntry {
     pub relay_peer_ip: IpAddr,
     pub pid: u32,
     pub app_id: Option<Uuid>,
-    pub proxy_id: Uuid,
+    pub target: FlowTarget,
     pub exe: String,
     state: AtomicU8,
     fin_from_client: AtomicBool,
@@ -125,7 +140,7 @@ pub struct FlowInsert {
     pub relay_peer_ip_override: Option<IpAddr>,
     pub pid: u32,
     pub app_id: Option<Uuid>,
-    pub proxy_id: Uuid,
+    pub target: FlowTarget,
     pub exe: String,
 }
 
@@ -177,7 +192,7 @@ impl FlowTable {
             relay_peer_ip,
             pid: info.pid,
             app_id: info.app_id,
-            proxy_id: info.proxy_id,
+            target: info.target,
             exe: info.exe,
             state: AtomicU8::new(FlowState::HalfOpen as u8),
             fin_from_client: AtomicBool::new(false),
@@ -322,7 +337,7 @@ mod tests {
             relay_peer_ip_override: None,
             pid: 100,
             app_id: Some(app_id),
-            proxy_id,
+            target: FlowTarget::Proxy(proxy_id),
             exe: "app.exe".into(),
         });
 
@@ -336,22 +351,20 @@ mod tests {
             relay_peer_ip_override: None,
             pid: 101,
             app_id: Some(app_id),
-            proxy_id,
+            target: FlowTarget::Adapter("{WIFI}".into()),
             exe: "app6.exe".into(),
         });
 
         assert_eq!(table.len(), 2);
-        assert_eq!(
-            table
-                .by_relay_peer(&RelayPeerKey {
-                    local_ip: v6_client,
-                    peer_ip: v6_dst,
-                    peer_port: 40001,
-                })
-                .unwrap()
-                .pid,
-            101
-        );
+        let f6 = table
+            .by_relay_peer(&RelayPeerKey {
+                local_ip: v6_client,
+                peer_ip: v6_dst,
+                peer_port: 40001,
+            })
+            .unwrap();
+        assert_eq!(f6.pid, 101);
+        assert_eq!(f6.target, FlowTarget::Adapter("{WIFI}".into()));
 
         // Fill past capacity (16) and verify eviction keeps len <= 16
         for i in 0..20u16 {
@@ -363,7 +376,7 @@ mod tests {
                 relay_peer_ip_override: None,
                 pid: 200 + u32::from(i),
                 app_id: None,
-                proxy_id,
+                target: FlowTarget::Proxy(proxy_id),
                 exe: "bulk.exe".into(),
             });
         }

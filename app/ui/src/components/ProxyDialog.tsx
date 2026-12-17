@@ -1,5 +1,14 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, KeyRound, Link2, Loader2, WifiOff, Zap } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  KeyRound,
+  Link2,
+  Loader2,
+  Network,
+  RefreshCw,
+  WifiOff,
+  Zap,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api/tauri';
 import { useAppStore } from '../store/useAppStore';
@@ -22,6 +31,9 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
   const { t } = useTranslation();
   const addProxy = useAppStore((s) => s.addProxy);
   const updateProxy = useAppStore((s) => s.updateProxy);
+  const networkAdapters = useAppStore((s) => s.networkAdapters);
+  const loadingAdapters = useAppStore((s) => s.loadingAdapters);
+  const refreshNetworkAdapters = useAppStore((s) => s.refreshNetworkAdapters);
 
   const [urlInput, setUrlInput] = useState('');
   const [name, setName] = useState('');
@@ -31,6 +43,7 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [clearSavedPassword, setClearSavedPassword] = useState(false);
+  const [adapterId, setAdapterId] = useState<string>('');
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -51,14 +64,27 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
       setHost(editingProxy.host);
       setPort(String(editingProxy.port));
       setUsername(editingProxy.username ?? '');
+      setAdapterId(editingProxy.adapter_id ?? '');
     } else {
       setName('');
       setKind('socks5');
       setHost('127.0.0.1');
       setPort('10808');
       setUsername('');
+      setAdapterId('');
     }
   }, [open, editingProxy]);
+
+  const sortedAdapters = useMemo(
+    () =>
+      [...networkAdapters].sort((a, b) => {
+        if (a.is_up !== b.is_up) return a.is_up ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      }),
+    [networkAdapters],
+  );
+  const hasMissingSelectedAdapter =
+    Boolean(adapterId) && !networkAdapters.some((a) => a.id === adapterId);
 
   const formatError = (err: unknown): string => {
     if (isCommandError(err)) {
@@ -102,6 +128,7 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
       port: parsedPort,
       username: username.trim() || null,
       password: passwordField,
+      adapter_id: adapterId || null,
     };
   };
 
@@ -338,6 +365,54 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
             <span>{t('proxyDialog.clearPassword')}</span>
           </label>
         )}
+
+        {/* Outbound Network Adapter */}
+        <div>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <Network className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+              <span>{t('proxyDialog.adapterLabel')}</span>
+            </label>
+            <button
+              type="button"
+              disabled={loadingAdapters}
+              onClick={() => void refreshNetworkAdapters()}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline disabled:opacity-50 dark:text-teal-400"
+            >
+              <RefreshCw className={`h-3 w-3 ${loadingAdapters ? 'animate-spin' : ''}`} />
+              <span>{t('adapters.refresh')}</span>
+            </button>
+          </div>
+          <select
+            value={adapterId}
+            onChange={(e) => setAdapterId(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-teal-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+          >
+            <option value="">{t('adapters.defaultRoute')}</option>
+            {sortedAdapters.map((adapter) => {
+              const ip = adapter.ipv4_addrs[0] ?? adapter.ipv6_addrs[0];
+              const meta = [
+                adapter.is_up ? t('adapters.online') : t('adapters.offline'),
+                ip ?? null,
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <option key={adapter.id} value={adapter.id}>
+                  {adapter.name} ({meta})
+                </option>
+              );
+            })}
+            {hasMissingSelectedAdapter && (
+              <option value={adapterId}>
+                {t('adapters.missingAdapterOption', { id: adapterId })}
+              </option>
+            )}
+          </select>
+          <p className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+            {t('proxyDialog.adapterHint')}
+          </p>
+        </div>
 
         <div className="flex items-start gap-2 rounded-xl bg-slate-100/80 px-3 py-2 text-[11px] text-slate-600 dark:bg-slate-800/70 dark:text-slate-300">
           <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-500" />

@@ -29,6 +29,7 @@ impl ParsedProxyUrl {
             port: self.port,
             username,
             credential_key: None,
+            adapter_id: None,
         };
         (proxy, self.credentials)
     }

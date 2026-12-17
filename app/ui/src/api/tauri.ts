@@ -9,6 +9,7 @@ import type {
   ConnEvent,
   DeleteProxyMode,
   EngineStatus,
+  NetworkAdapterInfo,
   ParsedProxyInfo,
   ProcessEntry,
   ProxyHealth,
@@ -57,6 +58,37 @@ const DEFAULT_PREVIEW_CONFIG: Config = {
   },
 };
 
+const DEFAULT_PREVIEW_ADAPTERS: NetworkAdapterInfo[] = [
+  {
+    id: '{PREVIEW-WIFI-01}',
+    name: 'Wi-Fi',
+    description: 'Intel(R) Wi-Fi 6E AX211 160MHz',
+    kind: 'wifi',
+    is_up: true,
+    if_index_v4: 12,
+    if_index_v6: 12,
+    ipv4_addrs: ['192.168.1.42'],
+    ipv6_addrs: [],
+    gateways: ['192.168.1.1'],
+    mac_address: 'A4-5E-60-11-22-33',
+    link_speed_mbps: 866,
+  },
+  {
+    id: '{PREVIEW-ETH-02}',
+    name: 'Ethernet',
+    description: 'Realtek PCIe 2.5GbE Family Controller',
+    kind: 'ethernet',
+    is_up: true,
+    if_index_v4: 7,
+    if_index_v6: 7,
+    ipv4_addrs: ['10.0.0.15'],
+    ipv6_addrs: [],
+    gateways: ['10.0.0.1'],
+    mac_address: 'D8-BB-C1-44-55-66',
+    link_speed_mbps: 1000,
+  },
+];
+
 export const api = {
   async getBootstrap(): Promise<BootstrapInfo> {
     if (!isTauriRuntime()) {
@@ -72,9 +104,29 @@ export const api = {
         logs_dir: 'preview://logs',
         autostart_enabled: false,
         proxy_health: {},
+        network_adapters: DEFAULT_PREVIEW_ADAPTERS,
       };
     }
     return invoke<BootstrapInfo>('get_bootstrap');
+  },
+
+  async listNetworkAdapters(): Promise<NetworkAdapterInfo[]> {
+    if (!isTauriRuntime()) {
+      return DEFAULT_PREVIEW_ADAPTERS;
+    }
+    return invoke<NetworkAdapterInfo[]>('list_network_adapters');
+  },
+
+  async setProxyAdapter(proxyId: string, adapterId: string | null): Promise<Config> {
+    if (!isTauriRuntime()) {
+      return {
+        ...DEFAULT_PREVIEW_CONFIG,
+        proxies: DEFAULT_PREVIEW_CONFIG.proxies.map((p) =>
+          p.id === proxyId ? { ...p, adapter_id: adapterId } : p,
+        ),
+      };
+    }
+    return invoke<Config>('set_proxy_adapter', { proxyId, adapterId });
   },
 
   async getConfig(): Promise<Config> {

@@ -24,8 +24,8 @@ use dashmap::DashMap;
 use pb_core::flow::FlowInsert;
 use pb_core::{
     ClientFlowKey, Config, ConnEvent, ConnState, Decider, Decision, EngineStatus, Event, EventSink,
-    FlowTable, InterceptCtx, InterceptHandle, Interceptor, Ipv6Policy, NewConn, ProcessTracker,
-    RelayPeerKey, Target,
+    FlowTable, FlowTarget, InterceptCtx, InterceptHandle, Interceptor, Ipv6Policy, NewConn,
+    ProcessTracker, RelayPeerKey, Target,
 };
 use pb_procinfo::{lookup_tcp_pid, ProcessMonitor};
 use tracing::{debug, info, warn};
@@ -745,8 +745,8 @@ fn apply_syn_decision(
     };
     let decision = shared.decider.decide(&conn);
 
-    match decision {
-        Decision::Direct => PacketOutcome::SendUnchanged,
+    let (flow_target, app_id) = match decision {
+        Decision::Direct => return PacketOutcome::SendUnchanged,
         Decision::Block => {
             let proc_info = shared.tracker.lookup(pid);
             let app_id = proc_info.as_ref().and_then(|p| p.matched_app);
@@ -767,76 +767,77 @@ fn apply_syn_decision(
                 bytes_down: 0,
                 error: None,
             }));
-            match build_rst_from_syn(pkt) {
+            return match build_rst_from_syn(pkt) {
                 Some(rst) => PacketOutcome::SendRst(rst),
                 None => PacketOutcome::DropOrParked,
-            }
-        }
-        Decision::Proxy { proxy_id, app_id } => {
-            let relay_port = if meta.is_ipv6 {
-                let policy = shared.live_config.load().settings.ipv6_policy_for_proxied;
-                match policy {
-                    Ipv6Policy::Direct => return PacketOutcome::SendUnchanged,
-                    Ipv6Policy::Block => {
-                        return match build_rst_from_syn(pkt) {
-                            Some(rst) => PacketOutcome::SendRst(rst),
-                            None => PacketOutcome::DropOrParked,
-                        };
-                    }
-                    Ipv6Policy::Redirect => match shared.relay_port_v6 {
-                        Some(p6) => p6,
-                        None => {
-                            // Fail-closed: reject IPv6 with RST so app falls back to IPv4
-                            return match build_rst_from_syn(pkt) {
-                                Some(rst) => PacketOutcome::SendRst(rst),
-                                None => PacketOutcome::DropOrParked,
-                            };
-                        }
-                    },
-                }
-            } else {
-                shared.relay_port_v4
             };
-
-            let exe = shared
-                .tracker
-                .lookup(pid)
-                .map(|p| p.exe_path)
-                .unwrap_or_else(|| format!("pid:{pid}"));
-
-            shared.flows_redirected.fetch_add(1, Ordering::Relaxed);
-            let net = addr.network();
-            debug!(
-                pid,
-                exe = %exe,
-                src = %conn.src,
-                dst = %conn.dst,
-                if_idx = net.if_idx,
-                relay_port,
-                proxy_id = %proxy_id,
-                "SYN REDIRECTED to relay"
-            );
-            let flow = shared.flows.insert(FlowInsert {
-                client_ip: meta.src_ip,
-                client_port: meta.src_port,
-                dst_ip: meta.dst_ip,
-                dst_port: meta.dst_port,
-                relay_peer_ip_override: None,
-                pid,
-                app_id,
-                proxy_id,
-                exe,
-            });
-            shared
-                .flow_ifidx
-                .insert(flow.id, (net.if_idx, net.sub_if_idx));
-            if rewrite_client_to_relay(pkt, &meta, relay_port).is_some() {
-                addr.set_outbound(false);
-                PacketOutcome::SendModified
-            } else {
-                PacketOutcome::SendUnchanged
-            }
         }
+        Decision::Proxy { proxy_id, app_id } => (FlowTarget::Proxy(proxy_id), app_id),
+        Decision::Adapter { adapter_id, app_id } => (FlowTarget::Adapter(adapter_id), app_id),
+    };
+
+    let relay_port = if meta.is_ipv6 {
+        let policy = shared.live_config.load().settings.ipv6_policy_for_proxied;
+        match policy {
+            Ipv6Policy::Direct => return PacketOutcome::SendUnchanged,
+            Ipv6Policy::Block => {
+                return match build_rst_from_syn(pkt) {
+                    Some(rst) => PacketOutcome::SendRst(rst),
+                    None => PacketOutcome::DropOrParked,
+                };
+            }
+            Ipv6Policy::Redirect => match shared.relay_port_v6 {
+                Some(p6) => p6,
+                None => {
+                    // Fail-closed: reject IPv6 with RST so app falls back to IPv4
+                    return match build_rst_from_syn(pkt) {
+                        Some(rst) => PacketOutcome::SendRst(rst),
+                        None => PacketOutcome::DropOrParked,
+                    };
+                }
+            },
+        }
+    } else {
+        shared.relay_port_v4
+    };
+
+    let exe = shared
+        .tracker
+        .lookup(pid)
+        .map(|p| p.exe_path)
+        .unwrap_or_else(|| format!("pid:{pid}"));
+
+    shared.flows_redirected.fetch_add(1, Ordering::Relaxed);
+    let net = addr.network();
+    debug!(
+        pid,
+        exe = %exe,
+        src = %conn.src,
+        dst = %conn.dst,
+        if_idx = net.if_idx,
+        relay_port,
+        target = ?flow_target,
+        "SYN REDIRECTED to relay"
+    );
+    let flow = shared.flows.insert(FlowInsert {
+        client_ip: meta.src_ip,
+        client_port: meta.src_port,
+        dst_ip: meta.dst_ip,
+        dst_port: meta.dst_port,
+        relay_peer_ip_override: None,
+        pid,
+        app_id,
+        target: flow_target,
+        exe,
+    });
+    shared
+        .flow_ifidx
+        .insert(flow.id, (net.if_idx, net.sub_if_idx));
+    if rewrite_client_to_relay(pkt, &meta, relay_port).is_some() {
+        addr.set_outbound(false);
+        PacketOutcome::SendModified
+    } else {
+        PacketOutcome::SendUnchanged
     }
 }
 

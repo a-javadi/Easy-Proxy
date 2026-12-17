@@ -24,22 +24,36 @@ import {
   AppWindow,
   ArrowRight,
   Ban,
+  Cable,
+  Cpu,
   GitFork,
   Globe,
   Layers,
   LayoutGrid,
   ListTree,
   Loader2,
+  Network,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Server,
+  Shield,
   Trash2,
+  Wifi,
+  X,
   Zap,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
-import type { AppEntry, Proxy, ProxyHealth, Target } from '../types';
+import type {
+  AppEntry,
+  NetworkAdapterInfo,
+  NetworkAdapterKind,
+  Proxy,
+  ProxyHealth,
+  Target,
+} from '../types';
 import { ProxyHealthBadge } from './ProxyHealthBadge';
 
 const DEFAULT_RULE_NODE_ID = 'default:rule';
@@ -50,6 +64,10 @@ function proxyNodeId(proxyId: string): string {
   return `target:proxy:${proxyId}`;
 }
 
+function adapterNodeId(adapterId: string): string {
+  return `target:adapter:${adapterId}`;
+}
+
 function appNodeId(appId: string): string {
   return `app:${appId}`;
 }
@@ -57,6 +75,7 @@ function appNodeId(appId: string): string {
 function targetToNodeId(target: Target): string {
   if (target.type === 'direct') return TARGET_DIRECT_NODE_ID;
   if (target.type === 'block') return TARGET_BLOCK_NODE_ID;
+  if (target.type === 'adapter') return adapterNodeId(target.adapter_id);
   return proxyNodeId(target.proxy_id);
 }
 
@@ -65,6 +84,9 @@ function nodeIdToTarget(nodeId: string): Target | null {
   if (nodeId === TARGET_BLOCK_NODE_ID) return { type: 'block' };
   if (nodeId.startsWith('target:proxy:')) {
     return { type: 'proxy', proxy_id: nodeId.slice('target:proxy:'.length) };
+  }
+  if (nodeId.startsWith('target:adapter:')) {
+    return { type: 'adapter', adapter_id: nodeId.slice('target:adapter:'.length) };
   }
   return null;
 }
@@ -80,14 +102,21 @@ function buildRouteEdge(opts: {
   const isDirect = target.type === 'direct';
   const isBlock = target.type === 'block';
   const isProxy = target.type === 'proxy';
-  const stroke = isDirect ? '#64748b' : isBlock ? '#e11d48' : '#2563eb';
+  const isAdapter = target.type === 'adapter';
+  const stroke = isDirect
+    ? '#64748b'
+    : isBlock
+      ? '#e11d48'
+      : isAdapter
+        ? '#0d9488'
+        : '#2563eb';
   return {
     id,
     source,
     target: targetToNodeId(target),
     type: 'default',
     deletable: !isDirect,
-    animated: running && (isProxy || recentlyActive),
+    animated: running && (isProxy || isAdapter || recentlyActive),
     style: {
       stroke,
       strokeWidth: recentlyActive ? 3 : 2.25,
@@ -97,6 +126,34 @@ function buildRouteEdge(opts: {
       color: stroke,
       width: 18,
       height: 18,
+    },
+  };
+}
+
+function buildProxyAdapterEdge(opts: {
+  proxyId: string;
+  adapterId: string;
+  running: boolean;
+}): Edge {
+  const { proxyId, adapterId, running } = opts;
+  return {
+    id: `edge:proxy-adapter:${proxyId}:${adapterId}`,
+    source: proxyNodeId(proxyId),
+    sourceHandle: 'adapter-out',
+    target: adapterNodeId(adapterId),
+    type: 'default',
+    deletable: true,
+    animated: running,
+    style: {
+      stroke: '#0d9488',
+      strokeWidth: 2,
+      strokeDasharray: '6 4',
+    },
+    markerEnd: {
+      type: MarkerType.ArrowClosed,
+      color: '#0d9488',
+      width: 16,
+      height: 16,
     },
   };
 }
@@ -121,10 +178,20 @@ interface ProxyNodeData extends Record<string, unknown> {
   testing: boolean;
   connectedCount: number;
   isDefault: boolean;
+  adapterName: string | null;
+  adapterOnline: boolean;
   uiDir: 'rtl' | 'ltr';
   onTest: (id: string) => void;
   onEdit: (proxy: Proxy) => void;
   onDelete: (proxy: Proxy) => void;
+}
+
+interface AdapterNodeData extends Record<string, unknown> {
+  adapter: NetworkAdapterInfo;
+  connectedCount: number;
+  isDefault: boolean;
+  isMissing: boolean;
+  uiDir: 'rtl' | 'ltr';
 }
 
 interface DefaultRuleNodeData extends Record<string, unknown> {
@@ -141,8 +208,14 @@ interface SpecialNodeData extends Record<string, unknown> {
 type AppFlowNode = Node<AppNodeData, 'appNode'>;
 type DefaultRuleFlowNode = Node<DefaultRuleNodeData, 'defaultRuleNode'>;
 type ProxyFlowNode = Node<ProxyNodeData, 'proxyNode'>;
+type AdapterFlowNode = Node<AdapterNodeData, 'adapterNode'>;
 type SpecialFlowNode = Node<SpecialNodeData, 'specialNode'>;
-type RouteNode = AppFlowNode | DefaultRuleFlowNode | ProxyFlowNode | SpecialFlowNode;
+type RouteNode =
+  | AppFlowNode
+  | DefaultRuleFlowNode
+  | ProxyFlowNode
+  | AdapterFlowNode
+  | SpecialFlowNode;
 
 function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
   const { t } = useTranslation();
@@ -320,7 +393,19 @@ function DefaultRuleNodeCard({ data }: NodeProps<DefaultRuleFlowNode>) {
 
 function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
   const { t } = useTranslation();
-  const { proxy, health, testing, connectedCount, isDefault, uiDir, onTest, onEdit, onDelete } = data;
+  const {
+    proxy,
+    health,
+    testing,
+    connectedCount,
+    isDefault,
+    adapterName,
+    adapterOnline,
+    uiDir,
+    onTest,
+    onEdit,
+    onDelete,
+  } = data;
 
   return (
     <div
@@ -331,6 +416,12 @@ function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
         type="target"
         position={Position.Left}
         className="!h-3.5 !w-3.5 !border-2 !border-white !bg-indigo-600 dark:!border-slate-900"
+      />
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="adapter-out"
+        className="!h-3.5 !w-3.5 !border-2 !border-white !bg-teal-600 dark:!border-slate-900"
       />
 
       <div className="flex items-start justify-between gap-2">
@@ -391,6 +482,20 @@ function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
         </div>
       </div>
 
+      {adapterName && (
+        <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-teal-50/80 px-2 py-1 text-[11px] font-medium text-teal-800 dark:bg-teal-950/40 dark:text-teal-300">
+          <span
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              adapterOnline ? 'bg-emerald-500' : 'bg-amber-500'
+            }`}
+          />
+          <Network className="h-3 w-3 shrink-0" />
+          <span className="truncate">
+            {t('adapters.viaAdapterPrefix')} {adapterName}
+          </span>
+        </div>
+      )}
+
       <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2 dark:border-slate-800">
         <ProxyHealthBadge health={health} testing={testing} />
         <button
@@ -405,6 +510,110 @@ function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
           <Zap className="h-3 w-3" />
           <span>{t('actions.test')}</span>
         </button>
+      </div>
+    </div>
+  );
+}
+
+function AdapterKindIcon({ kind, className }: { kind: NetworkAdapterKind; className?: string }) {
+  switch (kind) {
+    case 'wifi':
+      return <Wifi className={className} />;
+    case 'ethernet':
+      return <Cable className={className} />;
+    case 'tunnel':
+      return <Shield className={className} />;
+    case 'virtual':
+      return <Cpu className={className} />;
+    default:
+      return <Network className={className} />;
+  }
+}
+
+function AdapterNodeCard({ data }: NodeProps<AdapterFlowNode>) {
+  const { t } = useTranslation();
+  const { adapter, connectedCount, isDefault, isMissing, uiDir } = data;
+  const primaryIp = adapter.ipv4_addrs[0] ?? adapter.ipv6_addrs[0] ?? null;
+
+  return (
+    <div
+      dir={uiDir}
+      className={`relative w-[276px] rounded-2xl border px-3.5 py-3 shadow-sm transition ${
+        isMissing
+          ? 'border-rose-300 bg-rose-50/70 dark:border-rose-900/70 dark:bg-rose-950/30'
+          : adapter.is_up
+            ? 'border-teal-200 bg-white hover:border-teal-400 hover:shadow-md dark:border-teal-900/70 dark:bg-slate-900 dark:hover:border-teal-700'
+            : 'border-amber-200/80 bg-amber-50/40 opacity-85 dark:border-amber-900/50 dark:bg-slate-900/70'
+      }`}
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!h-3.5 !w-3.5 !border-2 !border-white !bg-teal-600 dark:!border-slate-900"
+      />
+
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+              isMissing
+                ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/60 dark:text-rose-300'
+                : adapter.is_up
+                  ? 'bg-teal-50 text-teal-600 dark:bg-teal-950/70 dark:text-teal-400'
+                  : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
+            }`}
+          >
+            <AdapterKindIcon kind={adapter.kind} className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {adapter.name}
+              </span>
+              {isDefault && (
+                <span className="shrink-0 rounded-full bg-teal-100 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700 dark:bg-teal-950 dark:text-teal-300">
+                  {t('canvas.defaultBadge')}
+                </span>
+              )}
+              {connectedCount > 0 && (
+                <span className="rounded-full bg-teal-100 px-1.5 py-0.2 text-[10px] font-semibold text-teal-700 dark:bg-teal-950 dark:text-teal-300">
+                  {connectedCount}
+                </span>
+              )}
+            </div>
+            <div
+              className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+              title={adapter.description}
+            >
+              {isMissing ? t('adapters.missingTitle') : adapter.description || t(`adapters.kind.${adapter.kind}`)}
+            </div>
+          </div>
+        </div>
+
+        <span
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+            adapter.is_up
+              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+              : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              adapter.is_up ? 'bg-emerald-500' : 'bg-slate-400'
+            }`}
+          />
+          {adapter.is_up ? t('adapters.online') : t('adapters.offline')}
+        </span>
+      </div>
+
+      <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+        <span dir="ltr" className="truncate font-mono">
+          {primaryIp ?? '—'}
+          {adapter.gateways[0] ? ` · gw ${adapter.gateways[0]}` : ''}
+        </span>
+        <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+          {t(`adapters.kind.${adapter.kind}`)}
+        </span>
       </div>
     </div>
   );
@@ -477,6 +686,7 @@ const NODE_TYPES: NodeTypes = {
   appNode: AppNodeCard,
   defaultRuleNode: DefaultRuleNodeCard,
   proxyNode: ProxyNodeCard,
+  adapterNode: AdapterNodeCard,
   specialNode: SpecialNodeCard,
 };
 
@@ -503,6 +713,8 @@ function CanvasInner({
   const status = useAppStore((s) => s.status);
   const iconCache = useAppStore((s) => s.iconCache);
   const childTreeByApp = useAppStore((s) => s.childTreeByApp);
+  const networkAdapters = useAppStore((s) => s.networkAdapters);
+  const loadingAdapters = useAppStore((s) => s.loadingAdapters);
   const proxyHealth = useAppStore((s) => s.proxyHealth);
   const testingProxyIds = useAppStore((s) => s.testingProxyIds);
   const testingAllProxies = useAppStore((s) => s.testingAllProxies);
@@ -513,6 +725,8 @@ function CanvasInner({
   const highlightApp = useAppStore((s) => s.highlightApp);
   const setAppTarget = useAppStore((s) => s.setAppTarget);
   const setDefaultTarget = useAppStore((s) => s.setDefaultTarget);
+  const setProxyAdapter = useAppStore((s) => s.setProxyAdapter);
+  const refreshNetworkAdapters = useAppStore((s) => s.refreshNetworkAdapters);
   const setAppChildren = useAppStore((s) => s.setAppChildren);
   const setAppPositions = useAppStore((s) => s.setAppPositions);
   const removeApp = useAppStore((s) => s.removeApp);
@@ -520,6 +734,8 @@ function CanvasInner({
   const testAllProxies = useAppStore((s) => s.testAllProxies);
 
   const [search, setSearch] = useState('');
+  const [showOfflineAdapters, setShowOfflineAdapters] = useState(false);
+  const [dismissedOnboarding, setDismissedOnboarding] = useState(false);
   const [nodes, setNodes, onNodesChange] = useNodesState<RouteNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const fittedOnce = useRef(false);
@@ -578,13 +794,28 @@ function CanvasInner({
   useEffect(() => {
     if (!config) return;
 
+    const adapterById = new Map(networkAdapters.map((a) => [a.id, a]));
     const counts: Record<string, number> = {};
+    const referencedAdapterIds = new Set<string>();
     for (const app of config.apps) {
       const tid = targetToNodeId(app.target);
       counts[tid] = (counts[tid] ?? 0) + 1;
+      if (app.target.type === 'adapter') {
+        referencedAdapterIds.add(app.target.adapter_id);
+      }
+    }
+    for (const proxy of config.proxies) {
+      if (proxy.adapter_id) {
+        const aid = adapterNodeId(proxy.adapter_id);
+        counts[aid] = (counts[aid] ?? 0) + 1;
+        referencedAdapterIds.add(proxy.adapter_id);
+      }
     }
 
     const defaultTarget = config.settings.default_target;
+    if (defaultTarget.type === 'adapter') {
+      referencedAdapterIds.add(defaultTarget.adapter_id);
+    }
     const defaultTargetNodeId = targetToNodeId(defaultTarget);
     const minAppY = config.apps.reduce((min, app) => {
       const y = app.canvas && Number.isFinite(app.canvas[1]) ? app.canvas[1] : 176;
@@ -635,6 +866,7 @@ function CanvasInner({
     let rightY = 40;
     for (const proxy of config.proxies) {
       const pid = proxyNodeId(proxy.id);
+      const boundAdapter = proxy.adapter_id ? adapterById.get(proxy.adapter_id) : undefined;
       nextNodes.push({
         id: pid,
         type: 'proxyNode',
@@ -646,13 +878,15 @@ function CanvasInner({
           testing: Boolean(testingProxyIds[proxy.id]),
           connectedCount: counts[pid] ?? 0,
           isDefault: defaultTargetNodeId === pid,
+          adapterName: proxy.adapter_id ? (boundAdapter?.name ?? proxy.adapter_id) : null,
+          adapterOnline: Boolean(boundAdapter?.is_up),
           uiDir,
           onTest: handleTestProxy,
           onEdit: onEditProxy,
           onDelete: onDeleteProxy,
         },
       });
-      rightY += 126;
+      rightY += 134;
     }
 
     if (config.proxies.length > 0) {
@@ -686,6 +920,57 @@ function CanvasInner({
       },
     });
 
+    // Column 3: System network adapters (online + referenced offline + synthetic placeholders)
+    const adapterX = 960;
+    let adapterY = 40;
+    const sortedAdapters = [...networkAdapters].sort((a, b) => {
+      if (a.is_up !== b.is_up) return a.is_up ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    const visibleAdapters: Array<{ adapter: NetworkAdapterInfo; isMissing: boolean }> = sortedAdapters
+      .filter((a) => showOfflineAdapters || a.is_up || referencedAdapterIds.has(a.id))
+      .map((adapter) => ({ adapter, isMissing: false }));
+
+    for (const refId of referencedAdapterIds) {
+      if (!adapterById.has(refId)) {
+        visibleAdapters.push({
+          adapter: {
+            id: refId,
+            name: refId,
+            description: t('adapters.missingTitle'),
+            kind: 'other',
+            is_up: false,
+            if_index_v4: null,
+            if_index_v6: null,
+            ipv4_addrs: [],
+            ipv6_addrs: [],
+            gateways: [],
+            mac_address: null,
+            link_speed_mbps: null,
+          },
+          isMissing: true,
+        });
+      }
+    }
+
+    for (const { adapter, isMissing } of visibleAdapters) {
+      const aid = adapterNodeId(adapter.id);
+      nextNodes.push({
+        id: aid,
+        type: 'adapterNode',
+        position: { x: adapterX, y: adapterY },
+        draggable: false,
+        data: {
+          adapter,
+          connectedCount: counts[aid] ?? 0,
+          isDefault: defaultTargetNodeId === aid,
+          isMissing,
+          uiDir,
+        },
+      });
+      adapterY += 124;
+    }
+
     const running = status.state === 'running';
     const now = Date.now();
     const proxySet = new Set(config.proxies.map((p) => p.id));
@@ -718,6 +1003,17 @@ function CanvasInner({
       );
     }
 
+    for (const proxy of config.proxies) {
+      if (!proxy.adapter_id) continue;
+      nextEdges.push(
+        buildProxyAdapterEdge({
+          proxyId: proxy.id,
+          adapterId: proxy.adapter_id,
+          running,
+        }),
+      );
+    }
+
     setNodes((prev) => {
       const prevById = new Map(prev.map((n) => [n.id, n]));
       return nextNodes.map((next) => {
@@ -738,6 +1034,8 @@ function CanvasInner({
     filteredApps,
     iconCache,
     childTreeByApp,
+    networkAdapters,
+    showOfflineAdapters,
     proxyHealth,
     testingProxyIds,
     loopGuardExes,
@@ -746,6 +1044,7 @@ function CanvasInner({
     highlightedAppId,
     status.state,
     uiDir,
+    t,
     handleToggleChildren,
     onOpenChildren,
     handleRemoveApp,
@@ -798,9 +1097,26 @@ function CanvasInner({
     return () => window.cancelAnimationFrame(frameId);
   }, [highlightedAppId, config, filteredApps, containerReady, getNode, getZoom, setCenter]);
 
+  const isValidConnection = useCallback((conn: Edge | Connection) => {
+    if (!conn.source || !conn.target) return false;
+    if (conn.source.startsWith('target:proxy:')) {
+      return conn.target.startsWith('target:adapter:');
+    }
+    if (conn.source === DEFAULT_RULE_NODE_ID || conn.source.startsWith('app:')) {
+      return nodeIdToTarget(conn.target) !== null;
+    }
+    return false;
+  }, []);
+
   const handleConnect = useCallback(
     (conn: Connection) => {
       if (!conn.source || !conn.target) return;
+      if (conn.source.startsWith('target:proxy:') && conn.target.startsWith('target:adapter:')) {
+        const proxyId = conn.source.slice('target:proxy:'.length);
+        const adapterId = conn.target.slice('target:adapter:'.length);
+        void setProxyAdapter(proxyId, adapterId);
+        return;
+      }
       const target = nodeIdToTarget(conn.target);
       if (!target) return;
       if (conn.source === DEFAULT_RULE_NODE_ID) {
@@ -812,12 +1128,17 @@ function CanvasInner({
       // Connecting replaces the previous outgoing edge automatically.
       void setAppTarget(appId, target);
     },
-    [setAppTarget, setDefaultTarget],
+    [setAppTarget, setDefaultTarget, setProxyAdapter],
   );
 
   const handleEdgesDelete = useCallback(
     (deleted: Edge[]) => {
       for (const edge of deleted) {
+        if (edge.source.startsWith('target:proxy:') && edge.target.startsWith('target:adapter:')) {
+          const proxyId = edge.source.slice('target:proxy:'.length);
+          void setProxyAdapter(proxyId, null);
+          continue;
+        }
         if (edge.target === TARGET_DIRECT_NODE_ID) continue;
         if (edge.source === DEFAULT_RULE_NODE_ID) {
           void setDefaultTarget({ type: 'direct' });
@@ -829,7 +1150,7 @@ function CanvasInner({
         }
       }
     },
-    [setAppTarget, setDefaultTarget],
+    [setAppTarget, setDefaultTarget, setProxyAdapter],
   );
 
   const handleNodeDragStop = useCallback<OnNodeDrag<RouteNode>>(
@@ -843,12 +1164,13 @@ function CanvasInner({
 
   const handleAutoLayout = useCallback(() => {
     if (!config) return;
-    // Group apps by target order (each proxy in order, then Direct, then Block) to minimize edge crossings.
+    // Group apps by target order (each proxy in order, then adapters, Direct, Block) to minimize edge crossings.
     const targetRank = (target: Target): number => {
       if (target.type === 'proxy') {
         const idx = config.proxies.findIndex((p) => p.id === target.proxy_id);
         return idx >= 0 ? idx : 900;
       }
+      if (target.type === 'adapter') return 950;
       if (target.type === 'direct') return 1000;
       return 1100;
     };
@@ -903,7 +1225,28 @@ function CanvasInner({
           {t('canvas.deleteEdgeHint')}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowOfflineAdapters((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+              showOfflineAdapters
+                ? 'border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Network className="h-3.5 w-3.5" />
+            <span>{t('adapters.showOffline')}</span>
+          </button>
+          <button
+            type="button"
+            disabled={loadingAdapters}
+            onClick={() => void refreshNetworkAdapters()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingAdapters ? 'animate-spin' : ''}`} />
+            <span>{t('adapters.refresh')}</span>
+          </button>
           <button
             type="button"
             disabled={testingAllProxies || (config?.proxies.length ?? 0) === 0}
@@ -950,6 +1293,7 @@ function CanvasInner({
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={handleConnect}
+          isValidConnection={isValidConnection}
           onEdgesDelete={handleEdgesDelete}
           onNodeDragStop={handleNodeDragStop}
           onPaneClick={() => {
@@ -967,13 +1311,22 @@ function CanvasInner({
           <Controls showInteractive={false} className="!rounded-xl !border-slate-200 !shadow-sm dark:!border-slate-700" />
         </ReactFlow>
 
-        {/* First-run 3-step onboarding card */}
-        {isEmpty && (
+        {/* First-run 3-step onboarding card (dismissible so Column 3 adapters remain accessible) */}
+        {isEmpty && !dismissedOnboarding && (
           <div
             dir={uiDir}
             className="pointer-events-none absolute inset-0 flex items-center justify-center p-6"
           >
-            <div className="pointer-events-auto max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-6 shadow-xl backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+            <div className="pointer-events-auto relative max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-6 shadow-xl backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+              <button
+                type="button"
+                onClick={() => setDismissedOnboarding(true)}
+                aria-label={t('actions.dismiss')}
+                title={t('actions.dismiss')}
+                className="absolute top-3.5 rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 ltr:right-3.5 rtl:left-3.5 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
               <div className="text-base font-bold text-slate-900 dark:text-slate-100">
                 {t('canvas.emptyTitle')}
               </div>
