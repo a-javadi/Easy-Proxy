@@ -99,7 +99,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "approute-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2616,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "pb-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2634,7 +2634,7 @@ dependencies = [
 
 [[package]]
 name = "pb-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "pb-intercept"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2672,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "pb-procinfo"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2688,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "pb-proxy"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "pb-relay"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2722,7 +2722,7 @@ dependencies = [
 
 [[package]]
 name = "pb-service"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2754,7 +2754,7 @@ dependencies = [
 
 [[package]]
 name = "pb-spike"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",

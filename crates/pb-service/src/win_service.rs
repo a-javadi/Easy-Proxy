@@ -340,48 +340,49 @@ mod win {
             .build()
             .context("failed to initialize Tokio runtime for service")?;
 
-        let runtime = Arc::new(ServiceRuntime::new(
-            params.initial_config.clone(),
-            ServiceMode::Service,
-        )?);
+        let serve_res: Result<()> = rt.block_on(async {
+            let runtime = Arc::new(ServiceRuntime::new(
+                params.initial_config.clone(),
+                ServiceMode::Service,
+            )?);
 
-        let pipe_server = PipeServer::bind(
-            Arc::clone(&runtime),
-            PipeServerConfig {
-                pipe_name: params.pipe_name.clone(),
-                allowed_sid: params.allowed_sid.clone(),
-                exit_on_disconnect: false,
-                disconnect_grace: Duration::from_secs(2),
-            },
-        )?;
+            let pipe_server = PipeServer::bind(
+                Arc::clone(&runtime),
+                PipeServerConfig {
+                    pipe_name: params.pipe_name.clone(),
+                    allowed_sid: params.allowed_sid.clone(),
+                    exit_on_disconnect: false,
+                    disconnect_grace: Duration::from_secs(2),
+                },
+            )?;
 
-        report_service_status(
-            status_handle,
-            SERVICE_RUNNING,
-            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
-            NO_ERROR.0,
-            0,
-            0,
-            0,
-        );
-        info!(
-            service = %params.service_name,
-            pipe = %params.pipe_name,
-            "Easy-Proxy Windows service running"
-        );
+            report_service_status(
+                status_handle,
+                SERVICE_RUNNING,
+                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
+                NO_ERROR.0,
+                0,
+                0,
+                0,
+            );
+            info!(
+                service = %params.service_name,
+                pipe = %params.pipe_name,
+                "Easy-Proxy Windows service running"
+            );
 
-        let serve_res = rt.block_on(async { pipe_server.serve(stop_rx).await });
+            let res = pipe_server.serve(stop_rx).await;
 
-        // Guarantee Engine + WinDivert handles are stopped before reporting SERVICE_STOPPED.
-        rt.block_on(async {
+            // Guarantee Engine + WinDivert handles are stopped before reporting SERVICE_STOPPED.
             if let Err(err) = runtime.stop_engine().await {
                 warn!(error = %err, "engine.stop() during service shutdown returned error");
             }
+
+            res.map_err(Into::into)
         });
 
-        drop(runtime);
         drop(rt);
-        serve_res.map_err(Into::into)
+        serve_res
     }
 
     /// Runs the pipe server in foreground (`--helper` or `--standalone`) until `Shutdown`,
@@ -451,5 +452,38 @@ mod tests {
         if let Some(sid) = res {
             assert!(validate_sid_str(&sid).is_ok());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn service_runtime_and_pipe_bind_succeed_inside_fresh_tokio_runtime() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use uuid::Uuid;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let (runtime, _mock) =
+                crate::runtime::ServiceRuntime::with_mock(Config::default(), ServiceMode::Service)
+                    .unwrap();
+            let runtime = Arc::new(runtime);
+            let pipe_name = format!(r"\\.\pipe\EasyProxyWinSvcTest_{}", Uuid::new_v4());
+            let allowed_sid = crate::pipe::current_user_sid_string().unwrap();
+
+            let _server = crate::pipe::PipeServer::bind(
+                runtime,
+                crate::pipe::PipeServerConfig {
+                    pipe_name,
+                    allowed_sid: Some(allowed_sid),
+                    exit_on_disconnect: false,
+                    disconnect_grace: Duration::from_secs(2),
+                },
+            )
+            .expect("PipeServer::bind must succeed inside execute_service_lifecycle runtime");
+        });
     }
 }

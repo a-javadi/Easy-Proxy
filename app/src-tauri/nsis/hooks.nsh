@@ -13,15 +13,15 @@
     DetailPrint "Stopping existing ${PRODUCTNAME} service, instances, and WinDivert driver..."
     nsExec::ExecToLog '"$SYSDIR\sc.exe" stop EasyProxyService'
     Pop $0
-    Sleep 500
+    Sleep 1000
     nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "easy-proxy-service.exe"'
     Pop $0
     nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "${MAINBINARYNAME}.exe"'
     Pop $0
-    Sleep 500
+    Sleep 1000
     nsExec::ExecToLog '"$SYSDIR\sc.exe" stop WinDivert'
     Pop $0
-    Sleep 500
+    Sleep 1000
   ${EndIf}
 !macroend
 
@@ -54,30 +54,41 @@
     ${EndIf}
   ${EndIf}
 
-  ; Register and start the EasyProxyService Windows Service.
+  ; Register (or update in-place on upgrade) and start the EasyProxyService Windows Service.
+  ; Inside NSIS single quotes, `\"` emits literal backslash+quote so sc.exe parses binPath=
+  ; as one quoted command line: `"C:\Program Files\Easy-Proxy\easy-proxy-service.exe" --service`.
   DetailPrint "Registering and starting EasyProxyService..."
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" delete EasyProxyService'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" query EasyProxyService'
   Pop $0
-  Sleep 500
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" create EasyProxyService binPath= "$\"$INSTDIR\easy-proxy-service.exe$\" --service" start= auto DisplayName= "Easy-Proxy Service"'
-  Pop $0
+  ${If} $0 = 0
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" config EasyProxyService binPath= "\"$INSTDIR\easy-proxy-service.exe\" --service" start= auto DisplayName= "Easy-Proxy Service"'
+    Pop $0
+  ${Else}
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" create EasyProxyService binPath= "\"$INSTDIR\easy-proxy-service.exe\" --service" start= auto DisplayName= "Easy-Proxy Service"'
+    Pop $0
+  ${EndIf}
   nsExec::ExecToLog '"$SYSDIR\sc.exe" description EasyProxyService "Per-application outbound TCP proxy router service for Easy-Proxy."'
+  Pop $0
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" failure EasyProxyService reset= 86400 actions= restart/5000/restart/5000/restart/10000'
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\sc.exe" start EasyProxyService'
   Pop $0
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  ; Stop and unregister EasyProxyService, delete its HKLM configuration, terminate any lingering
-  ; processes, and stop WinDivert so all files in $INSTDIR can be deleted cleanly.
+  ; Stop EasyProxyService, terminate any lingering processes, and stop WinDivert so all files
+  ; in $INSTDIR can be replaced or deleted cleanly. Only delete the SCM service registration
+  ; and HKLM configuration on a real uninstall (not an in-place /UPDATE).
   DetailPrint "Stopping ${PRODUCTNAME} service and WinDivert driver..."
   nsExec::ExecToLog '"$SYSDIR\sc.exe" stop EasyProxyService'
   Pop $0
-  Sleep 500
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" delete EasyProxyService'
-  Pop $0
-  SetRegView 64
-  DeleteRegKey HKLM "Software\Easy-Proxy"
+  Sleep 1000
+  ${If} $UpdateMode <> 1
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" delete EasyProxyService'
+    Pop $0
+    SetRegView 64
+    DeleteRegKey HKLM "Software\Easy-Proxy"
+  ${EndIf}
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "easy-proxy-service.exe"'
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "${MAINBINARYNAME}.exe"'

@@ -212,6 +212,12 @@ foreach ($token in @("NSIS_HOOK_PREINSTALL", "NSIS_HOOK_POSTINSTALL", "NSIS_HOOK
         throw "Expected '$token' inside $HooksNshPath."
     }
 }
+if ($hooksText -match [regex]::Escape('binPath= "$\"')) {
+    throw "Invalid sc.exe quoting in ${HooksNshPath}: use backslash-quote inside single quotes so CommandLineToArgvW keeps spaces in Program Files intact."
+}
+if ($hooksText -notmatch [regex]::Escape('binPath= "\"')) {
+    throw "Expected properly escaped sc.exe binPath quoting inside $HooksNshPath."
+}
 
 $resourceProps = @($bundleConf.bundle.resources.PSObject.Properties | ForEach-Object { $_.Name })
 if ($resourceProps.Count -lt 3 -or (@($resourceProps | Where-Object { $_ -match "easy-proxy-service\.exe" }).Count -eq 0)) {
