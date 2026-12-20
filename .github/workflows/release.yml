@@ -155,7 +155,12 @@ jobs:
       - name: Guard - shipped binaries must not import VC runtime DLLs
         run: |
           $targetDir = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
-          $bins = @("easy-proxy-service.exe", "approute-app.exe") | ForEach-Object { Join-Path $targetDir "release/$_" }
+          $rel = Join-Path $targetDir "release"
+          Get-ChildItem -LiteralPath $rel -Filter *.exe | ForEach-Object { Write-Host "built: $($_.Name)" }
+          $service = Join-Path $rel "easy-proxy-service.exe"
+          $gui = @("Easy-Proxy.exe", "approute-app.exe") | ForEach-Object { Join-Path $rel $_ } | Where-Object { Test-Path -LiteralPath $_ }
+          if (-not $gui) { throw "GUI executable not found in $rel" }
+          $bins = @($service) + @($gui)
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-pe-imports.ps1 @bins
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
