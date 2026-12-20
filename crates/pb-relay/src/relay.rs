@@ -19,7 +19,7 @@ use pb_core::{
     NetworkAdapterInfo, RelayPeerKey, Target,
 };
 use pb_proxy::{
-    connect_socket_addr_with_bind, connect_via_proxy, OutboundBind, ProxyCredentials,
+    connect_socket_addr_with_bind, connect_via_proxy_chain, OutboundBind, ProxyCredentials,
     ProxyEndpoint, ProxyStream, ProxyTarget,
 };
 use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
@@ -301,14 +301,14 @@ async fn handle_connection(mut client: TcpStream, peer_addr: SocketAddr, ctx: Ar
     // 2. Connect upstream (either through an upstream proxy or directly out a bound NIC)
     let upstream_res: Result<ProxyStream, String> = match &flow.target {
         FlowTarget::Proxy(proxy_id) => {
-            match resolve_proxy_endpoint(
+            match resolve_proxy_chain_endpoints(
                 &cfg,
                 *proxy_id,
                 ctx.credentials.as_ref(),
                 &ctx.adapter_cache,
             ) {
-                Ok(endpoint) => connect_via_proxy(
-                    &endpoint,
+                Ok(chain) => connect_via_proxy_chain(
+                    &chain,
                     &proxy_target,
                     ctx.relay_cfg.connect_timeout,
                     ctx.relay_cfg.handshake_timeout,
@@ -419,41 +419,50 @@ async fn handle_connection(mut client: TcpStream, peer_addr: SocketAddr, ctx: Ar
     }
 }
 
-fn resolve_proxy_endpoint(
+fn resolve_proxy_chain_endpoints(
     cfg: &Config,
     proxy_id: Uuid,
     credentials: &dyn CredentialStore,
     adapter_cache: &AdapterCache,
-) -> Result<ProxyEndpoint, String> {
-    let p = cfg
-        .proxies
-        .iter()
-        .find(|p| p.id == proxy_id)
-        .ok_or_else(|| "configured proxy not found".to_string())?;
-    let creds = p.username.as_ref().map(|u| {
-        let pass = p
-            .credential_key
-            .as_deref()
-            .and_then(|k| credentials.get_password(k))
-            .unwrap_or_default();
-        ProxyCredentials {
-            username: u.clone(),
-            password: pass,
-        }
-    });
-    // Loopback proxies bind the proxy child/local listener's outbound sockets in RuleEngine,
-    // not the relay->loopback hop itself.
-    let outbound_bind = match p.adapter_id.as_deref() {
-        Some(adapter_id) if !p.is_local_loopback() => Some(adapter_cache.resolve(adapter_id)?),
-        _ => None,
-    };
-    Ok(ProxyEndpoint {
-        kind: p.kind,
-        host: p.host.clone(),
-        port: p.port,
-        credentials: creds,
-        outbound_bind,
-    })
+) -> Result<Vec<ProxyEndpoint>, String> {
+    let hops = cfg
+        .resolve_proxy_chain(proxy_id)
+        .map_err(|e| e.to_string())?;
+    let mut endpoints = Vec::with_capacity(hops.len());
+    for (idx, p) in hops.into_iter().enumerate() {
+        let creds = p.username.as_ref().map(|u| {
+            let pass = p
+                .credential_key
+                .as_deref()
+                .and_then(|k| credentials.get_password(k))
+                .unwrap_or_default();
+            ProxyCredentials {
+                username: u.clone(),
+                password: pass,
+            }
+        });
+        // Only the first-dialed hop (idx == 0) binds directly to a local network adapter.
+        // Loopback proxies bind the proxy child/local listener's outbound sockets in RuleEngine,
+        // not the relay->loopback hop itself.
+        let outbound_bind = if idx == 0 {
+            match p.adapter_id.as_deref() {
+                Some(adapter_id) if !p.is_local_loopback() => {
+                    Some(adapter_cache.resolve(adapter_id)?)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        endpoints.push(ProxyEndpoint {
+            kind: p.kind,
+            host: p.host.clone(),
+            port: p.port,
+            credentials: creds,
+            outbound_bind,
+        });
+    }
+    Ok(endpoints)
 }
 
 fn emit_failed(

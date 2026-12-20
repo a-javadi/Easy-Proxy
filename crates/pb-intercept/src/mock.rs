@@ -191,6 +191,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_dead,
@@ -201,6 +202,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -339,6 +341,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.settings.default_target = Target::Proxy(p_default);
         cfg.apps.push(AppEntry {

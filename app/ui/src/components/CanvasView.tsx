@@ -158,6 +158,34 @@ function buildProxyAdapterEdge(opts: {
   };
 }
 
+function buildProxyChainEdge(opts: {
+  proxyId: string;
+  upstreamProxyId: string;
+  running: boolean;
+}): Edge {
+  const { proxyId, upstreamProxyId, running } = opts;
+  return {
+    id: `edge:proxy-chain:${proxyId}:${upstreamProxyId}`,
+    source: proxyNodeId(proxyId),
+    sourceHandle: 'adapter-out',
+    target: proxyNodeId(upstreamProxyId),
+    type: 'default',
+    deletable: true,
+    animated: running,
+    style: {
+      stroke: '#4f46e5',
+      strokeWidth: 2.25,
+      strokeDasharray: '6 3',
+    },
+    markerEnd: {
+      type: MarkerType.ArrowClosed,
+      color: '#4f46e5',
+      width: 16,
+      height: 16,
+    },
+  };
+}
+
 interface AppNodeData extends Record<string, unknown> {
   app: AppEntry;
   icon: string | null | undefined;
@@ -180,6 +208,7 @@ interface ProxyNodeData extends Record<string, unknown> {
   isDefault: boolean;
   adapterName: string | null;
   adapterOnline: boolean;
+  upstreamProxyName: string | null;
   uiDir: 'rtl' | 'ltr';
   onTest: (id: string) => void;
   onEdit: (proxy: Proxy) => void;
@@ -401,6 +430,7 @@ function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
     isDefault,
     adapterName,
     adapterOnline,
+    upstreamProxyName,
     uiDir,
     onTest,
     onEdit,
@@ -482,18 +512,27 @@ function ProxyNodeCard({ data }: NodeProps<ProxyFlowNode>) {
         </div>
       </div>
 
-      {adapterName && (
-        <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-teal-50/80 px-2 py-1 text-[11px] font-medium text-teal-800 dark:bg-teal-950/40 dark:text-teal-300">
-          <span
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              adapterOnline ? 'bg-emerald-500' : 'bg-amber-500'
-            }`}
-          />
-          <Network className="h-3 w-3 shrink-0" />
+      {upstreamProxyName ? (
+        <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-indigo-50/80 px-2 py-1 text-[11px] font-medium text-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300">
+          <ArrowRight className="h-3 w-3 shrink-0" />
           <span className="truncate">
-            {t('adapters.viaAdapterPrefix')} {adapterName}
+            {t('proxyDialog.viaProxyPrefix')} {upstreamProxyName}
           </span>
         </div>
+      ) : (
+        adapterName && (
+          <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-teal-50/80 px-2 py-1 text-[11px] font-medium text-teal-800 dark:bg-teal-950/40 dark:text-teal-300">
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                adapterOnline ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+            />
+            <Network className="h-3 w-3 shrink-0" />
+            <span className="truncate">
+              {t('adapters.viaAdapterPrefix')} {adapterName}
+            </span>
+          </div>
+        )
       )}
 
       <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2 dark:border-slate-800">
@@ -726,6 +765,7 @@ function CanvasInner({
   const setAppTarget = useAppStore((s) => s.setAppTarget);
   const setDefaultTarget = useAppStore((s) => s.setDefaultTarget);
   const setProxyAdapter = useAppStore((s) => s.setProxyAdapter);
+  const setProxyUpstream = useAppStore((s) => s.setProxyUpstream);
   const refreshNetworkAdapters = useAppStore((s) => s.refreshNetworkAdapters);
   const setAppChildren = useAppStore((s) => s.setAppChildren);
   const setAppPositions = useAppStore((s) => s.setAppPositions);
@@ -862,15 +902,40 @@ function CanvasInner({
       });
     });
 
+    // Compute proxy chain depth so chained hops spread cleanly left-to-right:
+    // entry proxies (depth > 0) sit closer to Apps, root/exit proxies (depth = 0) sit next to Adapters.
+    const proxyById = new Map(config.proxies.map((p) => [p.id, p]));
+    const depthMemo = new Map<string, number>();
+    const getDepth = (id: string, visiting = new Set<string>()): number => {
+      const cached = depthMemo.get(id);
+      if (cached !== undefined) return cached;
+      if (visiting.has(id)) return 0;
+      visiting.add(id);
+      const up = proxyById.get(id)?.upstream_proxy_id;
+      const d = up && proxyById.has(up) ? 1 + getDepth(up, visiting) : 0;
+      depthMemo.set(id, d);
+      return d;
+    };
+    let maxDepth = 0;
+    for (const p of config.proxies) {
+      maxDepth = Math.max(maxDepth, getDepth(p.id));
+    }
+
     const rightX = 520;
+    const chainColGap = 340;
     let rightY = 40;
     for (const proxy of config.proxies) {
       const pid = proxyNodeId(proxy.id);
       const boundAdapter = proxy.adapter_id ? adapterById.get(proxy.adapter_id) : undefined;
+      const upstreamProxy = proxy.upstream_proxy_id
+        ? proxyById.get(proxy.upstream_proxy_id)
+        : undefined;
+      const depth = getDepth(proxy.id);
+      const colX = rightX + (maxDepth - depth) * chainColGap;
       nextNodes.push({
         id: pid,
         type: 'proxyNode',
-        position: { x: rightX, y: rightY },
+        position: { x: colX, y: rightY },
         draggable: false,
         data: {
           proxy,
@@ -880,6 +945,7 @@ function CanvasInner({
           isDefault: defaultTargetNodeId === pid,
           adapterName: proxy.adapter_id ? (boundAdapter?.name ?? proxy.adapter_id) : null,
           adapterOnline: Boolean(boundAdapter?.is_up),
+          upstreamProxyName: upstreamProxy?.name ?? null,
           uiDir,
           onTest: handleTestProxy,
           onEdit: onEditProxy,
@@ -921,7 +987,7 @@ function CanvasInner({
     });
 
     // Column 3: System network adapters (online + referenced offline + synthetic placeholders)
-    const adapterX = 960;
+    const adapterX = maxDepth > 0 ? rightX + (maxDepth + 1) * chainColGap + 80 : 960;
     let adapterY = 40;
     const sortedAdapters = [...networkAdapters].sort((a, b) => {
       if (a.is_up !== b.is_up) return a.is_up ? -1 : 1;
@@ -1004,14 +1070,23 @@ function CanvasInner({
     }
 
     for (const proxy of config.proxies) {
-      if (!proxy.adapter_id) continue;
-      nextEdges.push(
-        buildProxyAdapterEdge({
-          proxyId: proxy.id,
-          adapterId: proxy.adapter_id,
-          running,
-        }),
-      );
+      if (proxy.upstream_proxy_id && proxySet.has(proxy.upstream_proxy_id)) {
+        nextEdges.push(
+          buildProxyChainEdge({
+            proxyId: proxy.id,
+            upstreamProxyId: proxy.upstream_proxy_id,
+            running,
+          }),
+        );
+      } else if (proxy.adapter_id) {
+        nextEdges.push(
+          buildProxyAdapterEdge({
+            proxyId: proxy.id,
+            adapterId: proxy.adapter_id,
+            running,
+          }),
+        );
+      }
     }
 
     setNodes((prev) => {
@@ -1097,16 +1172,35 @@ function CanvasInner({
     return () => window.cancelAnimationFrame(frameId);
   }, [highlightedAppId, config, filteredApps, containerReady, getNode, getZoom, setCenter]);
 
-  const isValidConnection = useCallback((conn: Edge | Connection) => {
-    if (!conn.source || !conn.target) return false;
-    if (conn.source.startsWith('target:proxy:')) {
-      return conn.target.startsWith('target:adapter:');
-    }
-    if (conn.source === DEFAULT_RULE_NODE_ID || conn.source.startsWith('app:')) {
-      return nodeIdToTarget(conn.target) !== null;
-    }
-    return false;
-  }, []);
+  const isValidConnection = useCallback(
+    (conn: Edge | Connection) => {
+      if (!conn.source || !conn.target) return false;
+      if (conn.source.startsWith('target:proxy:')) {
+        if (conn.target.startsWith('target:adapter:')) return true;
+        if (conn.target.startsWith('target:proxy:')) {
+          const srcId = conn.source.slice('target:proxy:'.length);
+          const dstId = conn.target.slice('target:proxy:'.length);
+          if (srcId === dstId) return false;
+          // Reject cycles (walking dstId's upstream chain must not hit srcId).
+          const byId = new Map((config?.proxies ?? []).map((p) => [p.id, p]));
+          let cur: string | null | undefined = dstId;
+          const seen = new Set<string>();
+          while (cur) {
+            if (cur === srcId || seen.has(cur)) return false;
+            seen.add(cur);
+            cur = byId.get(cur)?.upstream_proxy_id;
+          }
+          return true;
+        }
+        return false;
+      }
+      if (conn.source === DEFAULT_RULE_NODE_ID || conn.source.startsWith('app:')) {
+        return nodeIdToTarget(conn.target) !== null;
+      }
+      return false;
+    },
+    [config?.proxies],
+  );
 
   const handleConnect = useCallback(
     (conn: Connection) => {
@@ -1115,6 +1209,12 @@ function CanvasInner({
         const proxyId = conn.source.slice('target:proxy:'.length);
         const adapterId = conn.target.slice('target:adapter:'.length);
         void setProxyAdapter(proxyId, adapterId);
+        return;
+      }
+      if (conn.source.startsWith('target:proxy:') && conn.target.startsWith('target:proxy:')) {
+        const proxyId = conn.source.slice('target:proxy:'.length);
+        const upstreamProxyId = conn.target.slice('target:proxy:'.length);
+        void setProxyUpstream(proxyId, upstreamProxyId);
         return;
       }
       const target = nodeIdToTarget(conn.target);
@@ -1128,7 +1228,7 @@ function CanvasInner({
       // Connecting replaces the previous outgoing edge automatically.
       void setAppTarget(appId, target);
     },
-    [setAppTarget, setDefaultTarget, setProxyAdapter],
+    [setAppTarget, setDefaultTarget, setProxyAdapter, setProxyUpstream],
   );
 
   const handleEdgesDelete = useCallback(
@@ -1137,6 +1237,11 @@ function CanvasInner({
         if (edge.source.startsWith('target:proxy:') && edge.target.startsWith('target:adapter:')) {
           const proxyId = edge.source.slice('target:proxy:'.length);
           void setProxyAdapter(proxyId, null);
+          continue;
+        }
+        if (edge.source.startsWith('target:proxy:') && edge.target.startsWith('target:proxy:')) {
+          const proxyId = edge.source.slice('target:proxy:'.length);
+          void setProxyUpstream(proxyId, null);
           continue;
         }
         if (edge.target === TARGET_DIRECT_NODE_ID) continue;
@@ -1150,7 +1255,7 @@ function CanvasInner({
         }
       }
     },
-    [setAppTarget, setDefaultTarget, setProxyAdapter],
+    [setAppTarget, setDefaultTarget, setProxyAdapter, setProxyUpstream],
   );
 
   const handleNodeDragStop = useCallback<OnNodeDrag<RouteNode>>(

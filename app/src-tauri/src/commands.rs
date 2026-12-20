@@ -115,6 +115,8 @@ pub struct ProxyInput {
     pub password: Option<String>,
     #[serde(default)]
     pub adapter_id: Option<String>,
+    #[serde(default)]
+    pub upstream_proxy_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -386,10 +388,16 @@ pub async fn add_proxy(
         _ => None,
     };
 
-    let adapter_id = input
-        .adapter_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let upstream_proxy_id = input.upstream_proxy_id;
+    let adapter_id = if upstream_proxy_id.is_some() {
+        // Per chain semantics, only the first-dialed hop (upstream_proxy_id == None) binds to a local NIC.
+        None
+    } else {
+        input
+            .adapter_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
 
     let proxy = Proxy {
         id,
@@ -400,11 +408,13 @@ pub async fn add_proxy(
         username,
         credential_key,
         adapter_id,
+        upstream_proxy_id,
     };
 
     let cfg = state
         .update_config(|c| {
             c.proxies.push(proxy);
+            c.validate()?;
             Ok(())
         })
         .await?;
@@ -424,10 +434,15 @@ pub async fn update_proxy(
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty());
 
-    let adapter_id = input
-        .adapter_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let upstream_proxy_id = input.upstream_proxy_id;
+    let adapter_id = if upstream_proxy_id.is_some() {
+        None
+    } else {
+        input
+            .adapter_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
 
     let cred_store = Arc::clone(&state.credentials);
     let cfg = state
@@ -441,6 +456,7 @@ pub async fn update_proxy(
             existing.port = input.port;
             existing.username = username.clone();
             existing.adapter_id = adapter_id.clone();
+            existing.upstream_proxy_id = upstream_proxy_id;
 
             if let Some(pw) = input.password.as_deref() {
                 let key = existing
@@ -455,6 +471,7 @@ pub async fn update_proxy(
                     existing.credential_key = Some(key);
                 }
             }
+            c.validate()?;
             Ok(())
         })
         .await?;
@@ -467,6 +484,12 @@ fn apply_delete_proxy(c: &mut Config, id: Uuid, mode: DeleteProxyMode) -> Option
     if let Some(pos) = c.proxies.iter().position(|p| p.id == id) {
         let removed = c.proxies.remove(pos);
         removed_cred_key = removed.credential_key;
+    }
+    // Detach any downstream proxies that chained through the removed proxy.
+    for proxy in &mut c.proxies {
+        if proxy.upstream_proxy_id == Some(id) {
+            proxy.upstream_proxy_id = None;
+        }
     }
     let replacement = match mode {
         DeleteProxyMode::RemoveEdges => Target::Direct,
@@ -496,10 +519,52 @@ fn apply_set_proxy_adapter(
     let Some(existing) = c.proxies.iter_mut().find(|p| p.id == proxy_id) else {
         anyhow::bail!("proxy {proxy_id} not found");
     };
-    existing.adapter_id = adapter_id
+    let cleaned = adapter_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    existing.adapter_id = cleaned;
+    if existing.adapter_id.is_some() {
+        // Wiring a proxy directly to a local NIC makes it a root hop.
+        existing.upstream_proxy_id = None;
+    }
     Ok(())
+}
+
+fn apply_set_proxy_upstream(
+    c: &mut Config,
+    proxy_id: Uuid,
+    upstream_proxy_id: Option<Uuid>,
+) -> anyhow::Result<()> {
+    if !c.proxies.iter().any(|p| p.id == proxy_id) {
+        anyhow::bail!("proxy {proxy_id} not found");
+    }
+    if let Some(up_id) = upstream_proxy_id {
+        if !c.proxies.iter().any(|p| p.id == up_id) {
+            anyhow::bail!("upstream proxy {up_id} not found");
+        }
+    }
+    if let Some(existing) = c.proxies.iter_mut().find(|p| p.id == proxy_id) {
+        existing.upstream_proxy_id = upstream_proxy_id;
+        if upstream_proxy_id.is_some() {
+            // Only the first-dialed hop binds directly to a local NIC.
+            existing.adapter_id = None;
+        }
+    }
+    c.validate()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_proxy_upstream(
+    state: State<'_, Arc<AppState>>,
+    proxy_id: Uuid,
+    upstream_proxy_id: Option<Uuid>,
+) -> Result<Config, CommandError> {
+    let cfg = state
+        .update_config(|c| apply_set_proxy_upstream(c, proxy_id, upstream_proxy_id))
+        .await?;
+    info!(%proxy_id, upstream_proxy_id = ?upstream_proxy_id, "updated proxy upstream chain hop");
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -602,6 +667,7 @@ pub async fn test_proxy_draft(
         username,
         credential_key: None,
         adapter_id,
+        upstream_proxy_id: input.upstream_proxy_id,
     };
 
     state
@@ -1046,6 +1112,11 @@ fn map_config_error(err: ConfigError) -> CommandError {
             CommandError::new("UNSUPPORTED_CONFIG_VERSION", err.to_string())
         }
         ConfigError::InvalidCidr { .. } => CommandError::new("INVALID_CIDR", err.to_string()),
+        ConfigError::ProxyChainCycle { .. }
+        | ConfigError::ProxyChainTooDeep { .. }
+        | ConfigError::MissingUpstreamProxy { .. } => {
+            CommandError::new("INVALID_PROXY_CHAIN", err.to_string())
+        }
         ConfigError::Parse(_) => CommandError::new("INVALID_CONFIG_FILE", err.to_string()),
         ConfigError::Read { .. } | ConfigError::Write { .. } => {
             CommandError::new("CONFIG_IMPORT_FAILED", err.to_string())
@@ -1375,6 +1446,7 @@ mod tests {
             username: None,
             credential_key: Some("cred:p1".into()),
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -1413,6 +1485,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p2,
@@ -1423,6 +1496,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_id,
@@ -1552,6 +1626,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
 
         assert!(validate_target_proxy(&cfg, &Target::Adapter("   ".into())).is_err());
@@ -1567,5 +1642,42 @@ mod tests {
         apply_set_proxy_adapter(&mut cfg, p1, Some("   ".into())).unwrap();
         assert_eq!(cfg.proxies[0].adapter_id, None);
         assert!(apply_set_proxy_adapter(&mut cfg, Uuid::new_v4(), None).is_err());
+    }
+
+    #[test]
+    fn proxy_chaining_clears_adapter_rejects_cycle_and_detaches_on_delete() {
+        let p_a = Uuid::new_v4();
+        let p_b = Uuid::new_v4();
+        let mut cfg = Config::default();
+        for (id, name, adapter) in [
+            (p_a, "A", Some("{NIC-A}".into())),
+            (p_b, "B", Some("{NIC-B}".into())),
+        ] {
+            cfg.proxies.push(Proxy {
+                id,
+                name: name.into(),
+                kind: ProxyKind::Socks5,
+                host: "127.0.0.1".into(),
+                port: 1080,
+                username: None,
+                credential_key: None,
+                adapter_id: adapter,
+                upstream_proxy_id: None,
+            });
+        }
+
+        // Wiring A -> B clears A's local adapter_id; B keeps its own adapter_id.
+        apply_set_proxy_upstream(&mut cfg, p_a, Some(p_b)).unwrap();
+        assert_eq!(cfg.proxies[0].upstream_proxy_id, Some(p_b));
+        assert_eq!(cfg.proxies[0].adapter_id, None);
+        assert_eq!(cfg.proxies[1].adapter_id.as_deref(), Some("{NIC-B}"));
+
+        // Cycle B -> A is rejected.
+        assert!(apply_set_proxy_upstream(&mut cfg, p_b, Some(p_a)).is_err());
+
+        // Deleting B detaches A cleanly.
+        let _ = apply_delete_proxy(&mut cfg, p_b, DeleteProxyMode::RemoveEdges);
+        assert_eq!(cfg.proxies.len(), 1);
+        assert_eq!(cfg.proxies[0].upstream_proxy_id, None);
     }
 }

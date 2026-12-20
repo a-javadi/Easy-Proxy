@@ -12,6 +12,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub const CONFIG_VERSION: u32 = 1;
+/// Maximum number of proxy hops allowed in a single proxy chain (prevents runaway nesting).
+pub const MAX_PROXY_CHAIN_HOPS: usize = 8;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -33,6 +35,12 @@ pub enum ConfigError {
     UnsupportedVersion { found: u32 },
     #[error("invalid CIDR in bypass_cidrs `{cidr}`: {reason}")]
     InvalidCidr { cidr: String, reason: String },
+    #[error("proxy chain contains a cycle involving proxy {proxy_id}")]
+    ProxyChainCycle { proxy_id: Uuid },
+    #[error("proxy chain starting at {proxy_id} exceeds maximum depth ({max} hops)")]
+    ProxyChainTooDeep { proxy_id: Uuid, max: usize },
+    #[error("proxy {proxy_id} references missing upstream proxy {upstream_id}")]
+    MissingUpstreamProxy { proxy_id: Uuid, upstream_id: Uuid },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -140,8 +148,14 @@ pub struct Proxy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_key: Option<String>,
     /// Optional outbound Windows network adapter ID (GUID string) to bind this proxy's traffic to.
+    /// Honored only on the first-dialed hop (a proxy with `upstream_proxy_id == None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter_id: Option<String>,
+    /// Optional upstream proxy ID to tunnel through before reaching this proxy (`A -> upstream -> target`
+    /// means the PC dials `upstream` first, asks `upstream` to CONNECT to `A`, then asks `A` to CONNECT
+    /// to `target`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_proxy_id: Option<Uuid>,
 }
 
 impl Proxy {
@@ -339,7 +353,49 @@ impl Config {
         ProjectDirs::from("", "", "Easy-Proxy").map(|d| d.config_dir().join("config.json"))
     }
 
-    /// Validates version and CIDR syntax.
+    /// Resolves the proxy chain starting at `entry_id`, returning hops in **dial order**:
+    /// `[first_dialed_from_pc (exit/root), ..., entry_proxy]`.
+    ///
+    /// Rejects missing proxies, cycles (`A -> A`, `A -> B -> A`, etc.), and chains deeper than
+    /// [`MAX_PROXY_CHAIN_HOPS`].
+    pub fn resolve_proxy_chain(&self, entry_id: Uuid) -> Result<Vec<&Proxy>, ConfigError> {
+        let mut hops_entry_first: Vec<&Proxy> = Vec::new();
+        let mut visited: Vec<Uuid> = Vec::new();
+        let mut current_id = entry_id;
+
+        loop {
+            if visited.contains(&current_id) {
+                return Err(ConfigError::ProxyChainCycle {
+                    proxy_id: current_id,
+                });
+            }
+            if hops_entry_first.len() >= MAX_PROXY_CHAIN_HOPS {
+                return Err(ConfigError::ProxyChainTooDeep {
+                    proxy_id: entry_id,
+                    max: MAX_PROXY_CHAIN_HOPS,
+                });
+            }
+            let Some(proxy) = self.proxies.iter().find(|p| p.id == current_id) else {
+                let prev = visited.last().copied().unwrap_or(entry_id);
+                return Err(ConfigError::MissingUpstreamProxy {
+                    proxy_id: prev,
+                    upstream_id: current_id,
+                });
+            };
+            visited.push(current_id);
+            hops_entry_first.push(proxy);
+
+            match proxy.upstream_proxy_id {
+                Some(next_id) => current_id = next_id,
+                None => break,
+            }
+        }
+
+        hops_entry_first.reverse();
+        Ok(hops_entry_first)
+    }
+
+    /// Validates version, CIDR syntax, and proxy chain integrity.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.version == 0 || self.version > CONFIG_VERSION {
             return Err(ConfigError::UnsupportedVersion {
@@ -352,6 +408,9 @@ impl Config {
                     cidr: cidr.clone(),
                     reason: e.to_string(),
                 })?;
+        }
+        for proxy in &self.proxies {
+            self.resolve_proxy_chain(proxy.id)?;
         }
         Ok(())
     }
@@ -459,6 +518,7 @@ mod tests {
             username: Some("alice".into()),
             credential_key: Some("approute:proxy:1".into()),
             adapter_id: Some("{D3DB9F36-DD5A-4602-9D3F-111111111111}".into()),
+            upstream_proxy_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -542,6 +602,7 @@ mod tests {
                 username: Some("bob".into()),
                 credential_key: Some(format!("approute:proxy:secret-key-{i}")),
                 adapter_id: Some(format!("{{ADAPTER-{i}}}")),
+                upstream_proxy_id: None,
             });
         }
         let exported = cfg.export_sanitized();
@@ -582,6 +643,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         };
         assert!(mk("127.0.0.1").is_local_loopback());
         assert!(mk("localhost").is_local_loopback());
@@ -662,5 +724,105 @@ mod tests {
 
         // Disconnected adapter never routes IPv6.
         assert!(!mk(false, &["2001:db8::42"]).can_route_ipv6(public_dst));
+    }
+
+    #[test]
+    fn proxy_chain_resolves_dial_order_and_rejects_cycles_missing_and_depth_limit() {
+        let mk_proxy = |id: Uuid, name: &str, upstream: Option<Uuid>| Proxy {
+            id,
+            name: name.into(),
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 1080,
+            username: None,
+            credential_key: None,
+            adapter_id: None,
+            upstream_proxy_id: upstream,
+        };
+
+        let id_a = Uuid::new_v4();
+        let id_b = Uuid::new_v4();
+        let id_c = Uuid::new_v4();
+
+        // Valid 3-hop chain: A -> B -> C (dial C first, then B, then A).
+        let cfg = Config {
+            proxies: vec![
+                mk_proxy(id_a, "A", Some(id_b)),
+                mk_proxy(id_b, "B", Some(id_c)),
+                mk_proxy(id_c, "C", None),
+            ],
+            ..Config::default()
+        };
+        cfg.validate().unwrap();
+        let dial_order: Vec<Uuid> = cfg
+            .resolve_proxy_chain(id_a)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(dial_order, vec![id_c, id_b, id_a]);
+
+        // Self-cycle rejected.
+        let self_cycle = Config {
+            proxies: vec![mk_proxy(id_a, "A", Some(id_a))],
+            ..Config::default()
+        };
+        assert!(matches!(
+            self_cycle.validate(),
+            Err(ConfigError::ProxyChainCycle { .. })
+        ));
+
+        // 3-hop cycle rejected.
+        let cycle = Config {
+            proxies: vec![
+                mk_proxy(id_a, "A", Some(id_b)),
+                mk_proxy(id_b, "B", Some(id_c)),
+                mk_proxy(id_c, "C", Some(id_a)),
+            ],
+            ..Config::default()
+        };
+        assert!(matches!(
+            cycle.validate(),
+            Err(ConfigError::ProxyChainCycle { .. })
+        ));
+
+        // Missing upstream rejected.
+        let missing = Config {
+            proxies: vec![mk_proxy(id_a, "A", Some(id_b))],
+            ..Config::default()
+        };
+        assert!(matches!(
+            missing.validate(),
+            Err(ConfigError::MissingUpstreamProxy {
+                proxy_id,
+                upstream_id
+            }) if proxy_id == id_a && upstream_id == id_b
+        ));
+
+        // Depth > MAX_PROXY_CHAIN_HOPS rejected.
+        let ids: Vec<Uuid> = (0..=MAX_PROXY_CHAIN_HOPS).map(|_| Uuid::new_v4()).collect();
+        let deep_proxies: Vec<Proxy> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| {
+                let up = ids.get(i + 1).copied();
+                mk_proxy(id, &format!("P{i}"), up)
+            })
+            .collect();
+        let deep = Config {
+            proxies: deep_proxies,
+            ..Config::default()
+        };
+        assert!(matches!(
+            deep.validate(),
+            Err(ConfigError::ProxyChainTooDeep { .. })
+        ));
+
+        // Legacy JSON without upstream_proxy_id still deserializes cleanly.
+        let legacy_json = format!(
+            r#"{{"id":"{id_a}","name":"Legacy","kind":"http","host":"127.0.0.1","port":8080}}"#
+        );
+        let legacy: Proxy = serde_json::from_str(&legacy_json).unwrap();
+        assert!(legacy.upstream_proxy_id.is_none());
     }
 }

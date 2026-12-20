@@ -543,6 +543,7 @@ async fn bench_relay_throughput(megabytes: usize) -> Result<()> {
         username: None,
         credential_key: None,
         adapter_id: None,
+        upstream_proxy_id: None,
     });
     cfg.apps.push(AppEntry {
         id: Uuid::new_v4(),
@@ -611,6 +612,7 @@ fn bench_rule_engine(iterations: u64) -> Result<()> {
         username: None,
         credential_key: None,
         adapter_id: None,
+        upstream_proxy_id: None,
     });
     cfg.proxies.push(Proxy {
         id: p2,
@@ -621,6 +623,7 @@ fn bench_rule_engine(iterations: u64) -> Result<()> {
         username: None,
         credential_key: None,
         adapter_id: None,
+        upstream_proxy_id: None,
     });
     cfg.apps.push(AppEntry {
         id: app_id,

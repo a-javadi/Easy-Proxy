@@ -26,6 +26,25 @@ impl ProxyStream {
     pub fn get_ref(&self) -> &TcpStream {
         &self.inner
     }
+
+    /// Prepends unread trailing bytes returned by a nested proxy handshake (e.g. HTTP CONNECT
+    /// inside a multi-hop proxy chain) ahead of any previously buffered bytes.
+    pub fn prepend_prefix(&mut self, extra: Vec<u8>) {
+        if extra.is_empty() {
+            return;
+        }
+        if self.prefix_pos >= self.prefix.len() {
+            self.prefix = extra;
+            self.prefix_pos = 0;
+        } else {
+            let mut combined =
+                Vec::with_capacity(extra.len() + (self.prefix.len() - self.prefix_pos));
+            combined.extend_from_slice(&extra);
+            combined.extend_from_slice(&self.prefix[self.prefix_pos..]);
+            self.prefix = combined;
+            self.prefix_pos = 0;
+        }
+    }
 }
 
 impl AsyncRead for ProxyStream {

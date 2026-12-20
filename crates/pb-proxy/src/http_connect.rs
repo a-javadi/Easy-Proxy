@@ -4,8 +4,7 @@
 //! after the `\r\n\r\n` header terminator via `ProxyStream`.
 
 use base64::Engine as _;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{ProxyCredentials, ProxyError, ProxyStream, ProxyTarget};
 
@@ -95,11 +94,16 @@ pub fn parse_connect_response(buf: &[u8]) -> Result<HttpConnectParse<'_>, ProxyE
     })
 }
 
-pub async fn handshake(
-    mut stream: TcpStream,
+/// Performs an HTTP `CONNECT` handshake over any async stream and returns any trailing
+/// server bytes read in the same segment immediately after `\r\n\r\n`.
+pub async fn handshake_raw<S>(
+    stream: &mut S,
     target: &ProxyTarget,
     credentials: Option<&ProxyCredentials>,
-) -> Result<ProxyStream, ProxyError> {
+) -> Result<Vec<u8>, ProxyError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let authority = target.to_authority();
     if authority.contains('\r') || authority.contains('\n') || authority.contains(' ') {
         return Err(ProxyError::InvalidTarget(authority));
@@ -141,6 +145,15 @@ pub async fn handshake(
         return Err(ProxyError::HttpConnectRejected { status, reason });
     }
 
+    Ok(leftover)
+}
+
+pub async fn handshake(
+    mut stream: tokio::net::TcpStream,
+    target: &ProxyTarget,
+    credentials: Option<&ProxyCredentials>,
+) -> Result<ProxyStream, ProxyError> {
+    let leftover = handshake_raw(&mut stream, target, credentials).await?;
     Ok(ProxyStream::new(stream, leftover))
 }
 

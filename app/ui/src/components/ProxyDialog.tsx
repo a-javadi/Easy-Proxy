@@ -31,6 +31,7 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
   const { t } = useTranslation();
   const addProxy = useAppStore((s) => s.addProxy);
   const updateProxy = useAppStore((s) => s.updateProxy);
+  const allProxies = useAppStore((s) => s.config?.proxies ?? []);
   const networkAdapters = useAppStore((s) => s.networkAdapters);
   const loadingAdapters = useAppStore((s) => s.loadingAdapters);
   const refreshNetworkAdapters = useAppStore((s) => s.refreshNetworkAdapters);
@@ -44,6 +45,7 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
   const [password, setPassword] = useState('');
   const [clearSavedPassword, setClearSavedPassword] = useState(false);
   const [adapterId, setAdapterId] = useState<string>('');
+  const [upstreamProxyId, setUpstreamProxyId] = useState<string>('');
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -65,6 +67,7 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
       setPort(String(editingProxy.port));
       setUsername(editingProxy.username ?? '');
       setAdapterId(editingProxy.adapter_id ?? '');
+      setUpstreamProxyId(editingProxy.upstream_proxy_id ?? '');
     } else {
       setName('');
       setKind('socks5');
@@ -72,6 +75,7 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
       setPort('10808');
       setUsername('');
       setAdapterId('');
+      setUpstreamProxyId('');
     }
   }, [open, editingProxy]);
 
@@ -85,6 +89,26 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
   );
   const hasMissingSelectedAdapter =
     Boolean(adapterId) && !networkAdapters.some((a) => a.id === adapterId);
+
+  // Exclude self and any proxy whose upstream chain leads back to self (prevents cycles).
+  const candidateUpstreams = useMemo(() => {
+    const byId = new Map(allProxies.map((p) => [p.id, p]));
+    const wouldCycle = (candidateId: string): boolean => {
+      if (!editingProxy) return false;
+      let cur: string | null | undefined = candidateId;
+      const seen = new Set<string>();
+      while (cur) {
+        if (cur === editingProxy.id) return true;
+        if (seen.has(cur)) return true;
+        seen.add(cur);
+        cur = byId.get(cur)?.upstream_proxy_id;
+      }
+      return false;
+    };
+    return allProxies.filter(
+      (p) => p.id !== editingProxy?.id && !wouldCycle(p.id),
+    );
+  }, [allProxies, editingProxy]);
 
   const formatError = (err: unknown): string => {
     if (isCommandError(err)) {
@@ -128,7 +152,8 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
       port: parsedPort,
       username: username.trim() || null,
       password: passwordField,
-      adapter_id: adapterId || null,
+      adapter_id: upstreamProxyId ? null : adapterId || null,
+      upstream_proxy_id: upstreamProxyId || null,
     };
   };
 
@@ -366,6 +391,33 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
           </label>
         )}
 
+        {/* Upstream Proxy (Chaining) */}
+        <div>
+          <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+            <Link2 className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+            <span>{t('proxyDialog.upstreamLabel')}</span>
+          </label>
+          <select
+            value={upstreamProxyId}
+            onChange={(e) => {
+              const next = e.target.value;
+              setUpstreamProxyId(next);
+              if (next) setAdapterId('');
+            }}
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+          >
+            <option value="">{t('proxyDialog.upstreamNone')}</option>
+            {candidateUpstreams.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.kind.toUpperCase()} · {p.host}:{p.port})
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+            {t('proxyDialog.upstreamHint')}
+          </p>
+        </div>
+
         {/* Outbound Network Adapter */}
         <div>
           <div className="mb-1 flex items-center justify-between gap-2">
@@ -375,7 +427,7 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
             </label>
             <button
               type="button"
-              disabled={loadingAdapters}
+              disabled={loadingAdapters || Boolean(upstreamProxyId)}
               onClick={() => void refreshNetworkAdapters()}
               className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline disabled:opacity-50 dark:text-teal-400"
             >
@@ -384,9 +436,10 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
             </button>
           </div>
           <select
-            value={adapterId}
+            value={upstreamProxyId ? '' : adapterId}
+            disabled={Boolean(upstreamProxyId)}
             onChange={(e) => setAdapterId(e.target.value)}
-            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-teal-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-teal-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           >
             <option value="">{t('adapters.defaultRoute')}</option>
             {sortedAdapters.map((adapter) => {
@@ -410,7 +463,7 @@ export function ProxyDialog({ open, editingProxy, onClose }: ProxyDialogProps) {
             )}
           </select>
           <p className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-            {t('proxyDialog.adapterHint')}
+            {upstreamProxyId ? t('proxyDialog.adapterClearedByChain') : t('proxyDialog.adapterHint')}
           </p>
         </div>
 

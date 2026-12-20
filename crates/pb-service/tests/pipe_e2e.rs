@@ -93,6 +93,7 @@ mod windows_e2e {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_id,
@@ -167,6 +168,7 @@ mod windows_e2e {
                     username: Some("u".into()),
                     credential_key: None,
                     adapter_id: None,
+                    upstream_proxy_id: None,
                 },
                 Some("draft-pw".into()),
                 "http://127.0.0.1:1/".into(),

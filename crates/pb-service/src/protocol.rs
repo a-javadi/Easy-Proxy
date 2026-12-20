@@ -381,6 +381,7 @@ mod tests {
             username: Some("alice".into()),
             credential_key: Some("proxy:secret-key".into()),
             adapter_id: None,
+            upstream_proxy_id: None,
         };
 
         let mut cfg = Config::default();

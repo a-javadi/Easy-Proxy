@@ -307,6 +307,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p2,
@@ -317,6 +318,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_a,
@@ -436,6 +438,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_override,
@@ -446,6 +449,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.settings.default_target = Target::Proxy(p_default);
 
@@ -590,6 +594,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_alt,
@@ -600,6 +605,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.settings.default_target = Target::Proxy(p_global);
         cfg.settings.bypass_cidrs = vec!["198.51.100.0/24".into()];

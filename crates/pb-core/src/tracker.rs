@@ -873,6 +873,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.apps.push(codex.clone());
 
@@ -1002,6 +1003,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_global,
@@ -1012,6 +1014,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.apps.push(codex.clone());
         cfg.apps.push(git_global.clone());

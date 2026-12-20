@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Cpu,
   Layers,
+  Link2,
   ListTree,
   Loader2,
   Network,
@@ -72,6 +73,7 @@ export function ListView({
   const setAppTarget = useAppStore((s) => s.setAppTarget);
   const setDefaultTarget = useAppStore((s) => s.setDefaultTarget);
   const setProxyAdapter = useAppStore((s) => s.setProxyAdapter);
+  const setProxyUpstream = useAppStore((s) => s.setProxyUpstream);
   const refreshNetworkAdapters = useAppStore((s) => s.refreshNetworkAdapters);
   const setAppChildren = useAppStore((s) => s.setAppChildren);
   const removeApp = useAppStore((s) => s.removeApp);
@@ -472,17 +474,50 @@ export function ListView({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2 dark:border-slate-800">
-                        <label className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
-                          <Network className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                      <div className="space-y-1.5 border-t border-slate-200/70 pt-2 dark:border-slate-800">
+                        <label className="flex min-w-0 items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                          <Link2 className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
                           <select
-                            aria-label={t('proxyDialog.adapterLabel')}
-                            value={proxy.adapter_id ?? ''}
+                            aria-label={t('proxyDialog.upstreamLabel')}
+                            value={proxy.upstream_proxy_id ?? ''}
                             onChange={(e) =>
-                              void setProxyAdapter(proxy.id, e.target.value || null)
+                              void setProxyUpstream(proxy.id, e.target.value || null)
                             }
-                            className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-800 outline-none focus:border-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-800 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                           >
+                            <option value="">{t('proxyDialog.upstreamNone')}</option>
+                            {proxies
+                              .filter((cand) => {
+                                if (cand.id === proxy.id) return false;
+                                const byId = new Map(proxies.map((x) => [x.id, x]));
+                                let cur: string | null | undefined = cand.upstream_proxy_id;
+                                const seen = new Set<string>([cand.id]);
+                                while (cur) {
+                                  if (cur === proxy.id || seen.has(cur)) return false;
+                                  seen.add(cur);
+                                  cur = byId.get(cur)?.upstream_proxy_id;
+                                }
+                                return true;
+                              })
+                              .map((cand) => (
+                                <option key={cand.id} value={cand.id}>
+                                  {t('proxyDialog.viaProxyPrefix')} {cand.name}
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                            <Network className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                            <select
+                              aria-label={t('proxyDialog.adapterLabel')}
+                              value={proxy.upstream_proxy_id ? '' : (proxy.adapter_id ?? '')}
+                              disabled={Boolean(proxy.upstream_proxy_id)}
+                              onChange={(e) =>
+                                void setProxyAdapter(proxy.id, e.target.value || null)
+                              }
+                              className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-800 outline-none focus:border-teal-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            >
                             <option value="">{t('adapters.defaultRoute')}</option>
                             {adapterSorted.map((adapter) => {
                               const ip = adapter.ipv4_addrs[0] ?? adapter.ipv6_addrs[0];
@@ -502,6 +537,7 @@ export function ListView({
                               )}
                           </select>
                         </label>
+                      </div>
                       </div>
 
                       <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2 dark:border-slate-800">

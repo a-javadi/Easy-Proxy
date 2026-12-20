@@ -2,8 +2,7 @@
 
 use std::net::SocketAddr;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{ProxyCredentials, ProxyError, ProxyTarget};
 
@@ -120,11 +119,14 @@ pub fn parse_connect_reply(buf: &[u8]) -> Result<Option<usize>, ProxyError> {
     Ok(Some(total_len))
 }
 
-pub async fn handshake(
-    mut stream: TcpStream,
+pub async fn handshake<S>(
+    mut stream: S,
     target: &ProxyTarget,
     credentials: Option<&ProxyCredentials>,
-) -> Result<TcpStream, ProxyError> {
+) -> Result<S, ProxyError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     // 1. Greeting: offer NO_AUTH, plus USERPASS if credentials are configured.
     let mut greeting = [0u8; 4];
     let greeting_len = if credentials.is_some() {
@@ -208,10 +210,13 @@ pub async fn handshake(
     Ok(stream)
 }
 
-async fn authenticate_userpass(
-    stream: &mut TcpStream,
+async fn authenticate_userpass<S>(
+    stream: &mut S,
     creds: &ProxyCredentials,
-) -> Result<(), ProxyError> {
+) -> Result<(), ProxyError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let u = creds.username.as_bytes();
     let p = creds.password.as_bytes();
     if u.len() > 255 || p.len() > 255 {

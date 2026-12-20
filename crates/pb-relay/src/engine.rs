@@ -11,7 +11,7 @@ use pb_core::{
     Config, EngineStatus, Event, EventSink, FlowTable, InterceptCtx, InterceptHandle, Interceptor,
     ProcessTracker, ProxyHealth, ProxyHealthState, RuleEngine, StatsSnapshot,
 };
-use pb_proxy::{test_proxy, ProxyCredentials, ProxyEndpoint};
+use pb_proxy::{test_proxy_chain, ProxyCredentials, ProxyEndpoint};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -253,56 +253,73 @@ impl Engine {
 
     pub async fn test_proxy(&self, id: Uuid) -> ProxyHealth {
         let cfg = self.config.load();
-        let Some(p) = cfg.proxies.iter().find(|p| p.id == id) else {
-            return ProxyHealth {
-                state: ProxyHealthState::Down,
-                ok: false,
-                latency_ms: None,
-                error: Some(format!("proxy {id} not found")),
-                checked_at: Utc::now(),
-            };
-        };
-        let creds = p.username.as_ref().map(|u| ProxyCredentials {
-            username: u.clone(),
-            password: p
-                .credential_key
-                .as_deref()
-                .and_then(|k| self.credentials.get_password(k))
-                .unwrap_or_default(),
-        });
-        let outbound_bind = match p.adapter_id.as_deref() {
-            Some(adapter_id) if !p.is_local_loopback() => {
-                match pb_procinfo::resolve_network_adapter(adapter_id)
-                    .ok_or_else(|| format!("network adapter `{adapter_id}` not found"))
-                    .and_then(|info| pb_proxy::OutboundBind::from_adapter(&info))
-                {
-                    Ok(bind) => Some(bind),
-                    Err(err) => {
-                        let health = ProxyHealth {
-                            state: ProxyHealthState::Down,
-                            ok: false,
-                            latency_ms: None,
-                            error: Some(err),
-                            checked_at: Utc::now(),
-                        };
-                        self.events.emit(Event::ProxyHealth {
-                            id,
-                            health: health.clone(),
-                        });
-                        return health;
-                    }
-                }
+        let hops = match cfg.resolve_proxy_chain(id) {
+            Ok(h) => h,
+            Err(err) => {
+                let health = ProxyHealth {
+                    state: ProxyHealthState::Down,
+                    ok: false,
+                    latency_ms: None,
+                    error: Some(err.to_string()),
+                    checked_at: Utc::now(),
+                };
+                self.events.emit(Event::ProxyHealth {
+                    id,
+                    health: health.clone(),
+                });
+                return health;
             }
-            _ => None,
         };
-        let ep = ProxyEndpoint {
-            kind: p.kind,
-            host: p.host.clone(),
-            port: p.port,
-            credentials: creds,
-            outbound_bind,
-        };
-        let health = test_proxy(&ep, &cfg.settings.test_url, Duration::from_secs(10)).await;
+
+        let mut chain = Vec::with_capacity(hops.len());
+        for (idx, p) in hops.into_iter().enumerate() {
+            let creds = p.username.as_ref().map(|u| ProxyCredentials {
+                username: u.clone(),
+                password: p
+                    .credential_key
+                    .as_deref()
+                    .and_then(|k| self.credentials.get_password(k))
+                    .unwrap_or_default(),
+            });
+            let outbound_bind = if idx == 0 {
+                match p.adapter_id.as_deref() {
+                    Some(adapter_id) if !p.is_local_loopback() => {
+                        match pb_procinfo::resolve_network_adapter(adapter_id)
+                            .ok_or_else(|| format!("network adapter `{adapter_id}` not found"))
+                            .and_then(|info| pb_proxy::OutboundBind::from_adapter(&info))
+                        {
+                            Ok(bind) => Some(bind),
+                            Err(err) => {
+                                let health = ProxyHealth {
+                                    state: ProxyHealthState::Down,
+                                    ok: false,
+                                    latency_ms: None,
+                                    error: Some(err),
+                                    checked_at: Utc::now(),
+                                };
+                                self.events.emit(Event::ProxyHealth {
+                                    id,
+                                    health: health.clone(),
+                                });
+                                return health;
+                            }
+                        }
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            chain.push(ProxyEndpoint {
+                kind: p.kind,
+                host: p.host.clone(),
+                port: p.port,
+                credentials: creds,
+                outbound_bind,
+            });
+        }
+        let health =
+            test_proxy_chain(&chain, &cfg.settings.test_url, Duration::from_secs(10)).await;
         self.events.emit(Event::ProxyHealth {
             id,
             health: health.clone(),

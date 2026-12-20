@@ -111,6 +111,7 @@ interface AppStore {
   addProxy: (input: ProxyInput) => Promise<void>;
   updateProxy: (id: string, input: ProxyInput) => Promise<void>;
   setProxyAdapter: (proxyId: string, adapterId: string | null) => Promise<void>;
+  setProxyUpstream: (proxyId: string, upstreamProxyId: string | null) => Promise<void>;
   deleteProxy: (id: string, mode: DeleteProxyMode) => Promise<void>;
   refreshNetworkAdapters: () => Promise<void>;
   testProxy: (id: string) => Promise<ProxyHealth | null>;
@@ -755,13 +756,41 @@ export const useAppStore = create<AppStore>((set, get) => ({
         config: {
           ...prev,
           proxies: prev.proxies.map((p) =>
-            p.id === proxyId ? { ...p, adapter_id: adapterId } : p,
+            p.id === proxyId
+              ? { ...p, adapter_id: adapterId, ...(adapterId ? { upstream_proxy_id: null } : {}) }
+              : p,
           ),
         },
       });
     }
     try {
       const config = normalizeConfig(await api.setProxyAdapter(proxyId, adapterId));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ config: prev, lastError: extractError(err) });
+    }
+  },
+
+  async setProxyUpstream(proxyId, upstreamProxyId) {
+    const prev = get().config;
+    if (prev) {
+      set({
+        config: {
+          ...prev,
+          proxies: prev.proxies.map((p) =>
+            p.id === proxyId
+              ? {
+                  ...p,
+                  upstream_proxy_id: upstreamProxyId,
+                  ...(upstreamProxyId ? { adapter_id: null } : {}),
+                }
+              : p,
+          ),
+        },
+      });
+    }
+    try {
+      const config = normalizeConfig(await api.setProxyUpstream(proxyId, upstreamProxyId));
       set({ config, lastError: null });
     } catch (err) {
       set({ config: prev, lastError: extractError(err) });

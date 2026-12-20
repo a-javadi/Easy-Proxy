@@ -26,6 +26,7 @@ export interface Proxy {
   username?: string;
   credential_key?: string;
   adapter_id?: string | null;
+  upstream_proxy_id?: string | null;
 }
 
 export type Target =
@@ -173,6 +174,7 @@ export interface ProxyInput {
   username?: string | null;
   password?: string | null;
   adapter_id?: string | null;
+  upstream_proxy_id?: string | null;
 }
 
 export type DeleteProxyMode = 'remove_edges' | 'block_apps';

@@ -30,6 +30,7 @@ impl ParsedProxyUrl {
             username,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         };
         (proxy, self.credentials)
     }

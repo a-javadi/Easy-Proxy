@@ -18,7 +18,7 @@ use pb_procinfo::{
     find_local_tcp_listener_pids_by_port, is_elevated, resolve_network_adapter, ProcessMonitor,
 };
 use pb_proxy::{
-    test_proxy as run_proxy_health_check, OutboundBind, ProxyCredentials, ProxyEndpoint,
+    test_proxy_chain as run_proxy_chain_health_check, OutboundBind, ProxyCredentials, ProxyEndpoint,
 };
 use pb_relay::{CredentialStore, Engine, RelayConfig};
 use tokio::sync::{broadcast, watch, Mutex as AsyncMutex, Semaphore};
@@ -363,7 +363,12 @@ impl ServiceRuntime {
                             }));
                         }
                     };
-                let health = run_proxy_health_check(&ep, &test_url, PROXY_HEALTH_TIMEOUT).await;
+                let health = run_proxy_chain_health_check(
+                    std::slice::from_ref(&ep),
+                    &test_url,
+                    PROXY_HEALTH_TIMEOUT,
+                )
+                .await;
                 if let Some(ref mut creds) = ep.credentials {
                     scrub_string(&mut creds.password);
                 }
@@ -515,7 +520,7 @@ impl ServiceRuntime {
     }
 
     async fn test_proxy_with_config(&self, cfg: &Config, id: Uuid) -> ProxyHealth {
-        let Some(p) = cfg.proxies.iter().find(|p| p.id == id) else {
+        if !cfg.proxies.iter().any(|p| p.id == id) {
             return ProxyHealth {
                 state: ProxyHealthState::Down,
                 ok: false,
@@ -523,15 +528,17 @@ impl ServiceRuntime {
                 error: Some(format!("proxy {id} not found")),
                 checked_at: Utc::now(),
             };
-        };
+        }
 
-        let health = match build_proxy_endpoint(p, None, self.credentials.as_ref()) {
-            Ok(mut ep) => {
-                let h =
-                    run_proxy_health_check(&ep, &cfg.settings.test_url, PROXY_HEALTH_TIMEOUT).await;
-                if let Some(ref mut creds) = ep.credentials {
-                    scrub_string(&mut creds.password);
-                }
+        let health = match build_proxy_chain_endpoints(cfg, id, self.credentials.as_ref()) {
+            Ok(mut chain) => {
+                let h = run_proxy_chain_health_check(
+                    &chain,
+                    &cfg.settings.test_url,
+                    PROXY_HEALTH_TIMEOUT,
+                )
+                .await;
+                scrub_chain_credentials(&mut chain);
                 h
             }
             Err(err) => ProxyHealth {
@@ -567,27 +574,26 @@ impl ServiceRuntime {
                 let Ok(_permit) = sem_ref.acquire_owned().await else {
                     return None;
                 };
-                let health = match build_proxy_endpoint(&proxy, None, creds_ref.as_ref()) {
-                    Ok(mut ep) => {
-                        let h = run_proxy_health_check(
-                            &ep,
-                            &cfg_ref.settings.test_url,
-                            PROXY_HEALTH_TIMEOUT,
-                        )
-                        .await;
-                        if let Some(ref mut creds) = ep.credentials {
-                            scrub_string(&mut creds.password);
+                let health =
+                    match build_proxy_chain_endpoints(&cfg_ref, proxy.id, creds_ref.as_ref()) {
+                        Ok(mut chain) => {
+                            let h = run_proxy_chain_health_check(
+                                &chain,
+                                &cfg_ref.settings.test_url,
+                                PROXY_HEALTH_TIMEOUT,
+                            )
+                            .await;
+                            scrub_chain_credentials(&mut chain);
+                            h
                         }
-                        h
-                    }
-                    Err(err) => ProxyHealth {
-                        state: ProxyHealthState::Down,
-                        ok: false,
-                        latency_ms: None,
-                        error: Some(err),
-                        checked_at: Utc::now(),
-                    },
-                };
+                        Err(err) => ProxyHealth {
+                            state: ProxyHealthState::Down,
+                            ok: false,
+                            latency_ms: None,
+                            error: Some(err),
+                            checked_at: Utc::now(),
+                        },
+                    };
                 cache_ref.insert(proxy.id, health.clone());
                 events_ref.emit(Event::ProxyHealth {
                     id: proxy.id,
@@ -661,6 +667,34 @@ fn refresh_loop_guard_for_engine(engine: &Engine, cfg: &Config) {
     engine.rule_engine().set_local_proxy_bindings(bindings);
 }
 
+fn scrub_chain_credentials(chain: &mut [ProxyEndpoint]) {
+    for ep in chain {
+        if let Some(ref mut creds) = ep.credentials {
+            scrub_string(&mut creds.password);
+        }
+    }
+}
+
+fn build_proxy_chain_endpoints(
+    cfg: &Config,
+    proxy_id: Uuid,
+    credentials: &dyn CredentialStore,
+) -> std::result::Result<Vec<ProxyEndpoint>, String> {
+    let hops = cfg
+        .resolve_proxy_chain(proxy_id)
+        .map_err(|e| e.to_string())?;
+    let mut chain = Vec::with_capacity(hops.len());
+    for (idx, hop) in hops.into_iter().enumerate() {
+        let mut ep = build_proxy_endpoint(hop, None, credentials)?;
+        // Only the first-dialed hop binds directly to a local adapter.
+        if idx > 0 {
+            ep.outbound_bind = None;
+        }
+        chain.push(ep);
+    }
+    Ok(chain)
+}
+
 fn build_proxy_endpoint(
     proxy: &Proxy,
     explicit_password: Option<String>,
@@ -730,6 +764,11 @@ fn map_config_error(err: ConfigError) -> RpcError {
             RpcError::new("UNSUPPORTED_CONFIG_VERSION", err.to_string())
         }
         ConfigError::InvalidCidr { .. } => RpcError::new("INVALID_CIDR", err.to_string()),
+        ConfigError::ProxyChainCycle { .. }
+        | ConfigError::ProxyChainTooDeep { .. }
+        | ConfigError::MissingUpstreamProxy { .. } => {
+            RpcError::new("INVALID_PROXY_CHAIN", err.to_string())
+        }
         ConfigError::Parse(_) => RpcError::new("INVALID_CONFIG_FILE", err.to_string()),
         ConfigError::Read { .. } | ConfigError::Write { .. } => {
             RpcError::new("CONFIG_IO_FAILED", err.to_string())
@@ -994,6 +1033,7 @@ mod tests {
             username: Some("alice".into()),
             credential_key: Some("proxy:1".into()),
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.proxies.push(Proxy {
             id: dead_id,
@@ -1004,6 +1044,7 @@ mod tests {
             username: None,
             credential_key: None,
             adapter_id: None,
+            upstream_proxy_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_id,
@@ -1108,6 +1149,7 @@ mod tests {
                     username: None,
                     credential_key: None,
                     adapter_id: None,
+                    upstream_proxy_id: None,
                 },
                 password: Some("draft-secret".into()),
                 test_url: "http://127.0.0.1:1/".into(),

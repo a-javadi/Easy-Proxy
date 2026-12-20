@@ -147,7 +147,12 @@
     "testFailed": "Failed: {{error}}",
     "credNote": "Passwords are saved securely in Windows Credential Manager and never written to config.json.",
     "adapterLabel": "Outbound network adapter",
-    "adapterHint": "Optional: pin this proxy to a specific NIC (e.g. Wi-Fi or Ethernet). For local loopback proxies (127.0.0.1), the local proxy process's own outbound connections use this adapter."
+    "adapterHint": "Optional: pin this proxy to a specific NIC (e.g. Wi-Fi or Ethernet). For local loopback proxies (127.0.0.1), the local proxy process's own outbound connections use this adapter.",
+    "upstreamLabel": "Upstream proxy (chain)",
+    "upstreamNone": "None (connect directly from this PC)",
+    "upstreamHint": "Optional: tunnel through another proxy first. When set, only the final upstream proxy binds to a local NIC.",
+    "viaProxyPrefix": "via",
+    "adapterClearedByChain": "Cleared automatically while chained through an upstream proxy."
   },
   "deleteProxy": {
     "title": "Delete proxy \"{{name}}\"?",
@@ -267,6 +272,7 @@
     "INVALID_PROXY_PORT": "Port must be between 1 and 65535.",
     "INVALID_EXE_EXTENSION": "Please select a Windows .exe executable file.",
     "INVALID_CIDR": "One of the bypass CIDRs is invalid (example: 10.0.0.0/8).",
+    "INVALID_PROXY_CHAIN": "Invalid proxy chain (cycles, missing hop, or exceeds 8 hops).",
     "NOT_ELEVATED": "Administrator privileges are required to perform this action.",
     "DRIVER_LOAD_FAILED": "Failed to load WinDivert driver.",
     "CREDENTIAL_STORE_ERROR": "Could not save password to Windows Credential Manager.",

@@ -20,7 +20,7 @@ use pb_procinfo::{
     find_local_tcp_listener_pids_by_port, is_elevated, resolve_network_adapter, ProcessMonitor,
 };
 use pb_proxy::{
-    test_proxy as run_proxy_health_check, OutboundBind, ProxyCredentials, ProxyEndpoint,
+    test_proxy_chain as run_proxy_chain_health_check, OutboundBind, ProxyCredentials, ProxyEndpoint,
 };
 use pb_relay::{CredentialStore, Engine, RelayConfig};
 use tokio::sync::{broadcast, watch, Mutex as AsyncMutex, Notify, Semaphore};
@@ -557,7 +557,7 @@ impl AppState {
     }
 
     async fn test_proxy_local(&self, cfg: &Config, id: Uuid) -> ProxyHealth {
-        let Some(p) = cfg.proxies.iter().find(|p| p.id == id) else {
+        if !cfg.proxies.iter().any(|p| p.id == id) {
             return ProxyHealth {
                 state: ProxyHealthState::Down,
                 ok: false,
@@ -565,11 +565,12 @@ impl AppState {
                 error: Some(format!("proxy {id} not found")),
                 checked_at: Utc::now(),
             };
-        };
+        }
 
-        let health = match build_proxy_endpoint(p, None, self.credentials.as_ref()) {
-            Ok(ep) => {
-                run_proxy_health_check(&ep, &cfg.settings.test_url, LOCAL_HEALTH_TIMEOUT).await
+        let health = match build_proxy_chain_endpoints(cfg, id, self.credentials.as_ref()) {
+            Ok(chain) => {
+                run_proxy_chain_health_check(&chain, &cfg.settings.test_url, LOCAL_HEALTH_TIMEOUT)
+                    .await
             }
             Err(err) => ProxyHealth {
                 state: ProxyHealthState::Down,
@@ -689,7 +690,14 @@ impl AppState {
                 });
             }
         };
-        Ok(run_proxy_health_check(&ep, &test_url, LOCAL_HEALTH_TIMEOUT).await)
+        Ok(
+            run_proxy_chain_health_check(
+                std::slice::from_ref(&ep),
+                &test_url,
+                LOCAL_HEALTH_TIMEOUT,
+            )
+            .await,
+        )
     }
 
     pub async fn get_children_tree(&self) -> Vec<AppChildGroup> {
@@ -1103,6 +1111,25 @@ fn refresh_loop_guard_for_engine(engine: &Engine, cfg: &Config) {
     engine.rule_engine().set_local_proxy_bindings(bindings);
 }
 
+fn build_proxy_chain_endpoints(
+    cfg: &Config,
+    proxy_id: Uuid,
+    credentials: &dyn CredentialStore,
+) -> std::result::Result<Vec<ProxyEndpoint>, String> {
+    let hops = cfg
+        .resolve_proxy_chain(proxy_id)
+        .map_err(|e| e.to_string())?;
+    let mut chain = Vec::with_capacity(hops.len());
+    for (idx, hop) in hops.into_iter().enumerate() {
+        let mut ep = build_proxy_endpoint(hop, None, credentials)?;
+        if idx > 0 {
+            ep.outbound_bind = None;
+        }
+        chain.push(ep);
+    }
+    Ok(chain)
+}
+
 fn build_proxy_endpoint(
     proxy: &Proxy,
     explicit_password: Option<String>,
@@ -1404,6 +1431,7 @@ mod tests {
                 username: None,
                 credential_key: None,
                 adapter_id: None,
+                upstream_proxy_id: None,
             });
         }
 

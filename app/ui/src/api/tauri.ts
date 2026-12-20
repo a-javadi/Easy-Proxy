@@ -122,11 +122,25 @@ export const api = {
       return {
         ...DEFAULT_PREVIEW_CONFIG,
         proxies: DEFAULT_PREVIEW_CONFIG.proxies.map((p) =>
-          p.id === proxyId ? { ...p, adapter_id: adapterId } : p,
+          p.id === proxyId ? { ...p, adapter_id: adapterId, ...(adapterId ? { upstream_proxy_id: null } : {}) } : p,
         ),
       };
     }
     return invoke<Config>('set_proxy_adapter', { proxyId, adapterId });
+  },
+
+  async setProxyUpstream(proxyId: string, upstreamProxyId: string | null): Promise<Config> {
+    if (!isTauriRuntime()) {
+      return {
+        ...DEFAULT_PREVIEW_CONFIG,
+        proxies: DEFAULT_PREVIEW_CONFIG.proxies.map((p) =>
+          p.id === proxyId
+            ? { ...p, upstream_proxy_id: upstreamProxyId, ...(upstreamProxyId ? { adapter_id: null } : {}) }
+            : p,
+        ),
+      };
+    }
+    return invoke<Config>('set_proxy_upstream', { proxyId, upstreamProxyId });
   },
 
   async getConfig(): Promise<Config> {

@@ -8,13 +8,22 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 use url::Url;
 
-use crate::{connect_via_proxy, ProxyEndpoint, ProxyTarget};
+use crate::{connect_via_proxy_chain, ProxyEndpoint, ProxyTarget};
 
 const SLOW_THRESHOLD_MS: u64 = 1500;
 
 /// Tests `endpoint` by connecting through it to `test_url` (e.g. `http://cp.cloudflare.com/generate_204`).
 pub async fn test_proxy(
     endpoint: &ProxyEndpoint,
+    test_url: &str,
+    total_timeout: Duration,
+) -> ProxyHealth {
+    test_proxy_chain(std::slice::from_ref(endpoint), test_url, total_timeout).await
+}
+
+/// Tests an ordered proxy chain (`[first_dialed_from_pc, ..., entry_proxy]`) end-to-end against `test_url`.
+pub async fn test_proxy_chain(
+    chain: &[ProxyEndpoint],
     test_url: &str,
     total_timeout: Duration,
 ) -> ProxyHealth {
@@ -69,7 +78,8 @@ pub async fn test_proxy(
 
     let start = Instant::now();
     let run = async {
-        let mut stream = connect_via_proxy(endpoint, &target, total_timeout, total_timeout).await?;
+        let mut stream =
+            connect_via_proxy_chain(chain, &target, total_timeout, total_timeout).await?;
         let host_hdr = if port == 80 {
             if host.contains(':') {
                 format!("[{host}]")

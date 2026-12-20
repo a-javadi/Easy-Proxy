@@ -20,7 +20,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 pub use bind::{connect_socket_addr_with_bind, connect_tcp_with_bind, OutboundBind};
-pub use health::test_proxy;
+pub use health::{test_proxy, test_proxy_chain};
 pub use stream::ProxyStream;
 pub use url_parse::{parse_proxy_url, redact_url, ParsedProxyUrl};
 
@@ -95,6 +95,105 @@ pub enum ProxyError {
     HttpProtocol(String),
     #[error("invalid target domain `{0}` (exceeds 255 bytes or contains illegal characters)")]
     InvalidTarget(String),
+    #[error("proxy chain cannot be empty")]
+    EmptyChain,
+    #[error("proxy chain failed at hop {hop}/{total} ({endpoint}): {source}")]
+    ChainHopFailed {
+        hop: usize,
+        total: usize,
+        endpoint: String,
+        #[source]
+        source: Box<ProxyError>,
+    },
+}
+
+/// Converts a proxy endpoint host/port into a [`ProxyTarget`] suitable for tunneling through an upstream hop.
+fn endpoint_as_target(endpoint: &ProxyEndpoint) -> ProxyTarget {
+    let host = endpoint.host.trim().trim_matches(['[', ']']);
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        ProxyTarget::Ip(SocketAddr::new(ip, endpoint.port))
+    } else {
+        ProxyTarget::Domain(host.to_string(), endpoint.port)
+    }
+}
+
+/// Connects through an ordered chain of proxies (`chain` is in **dial order**:
+/// `[first_dialed_from_pc, ..., entry_proxy]`) to reach `target`.
+///
+/// Only `chain[0].outbound_bind` is applied to the local TCP socket opened by this PC;
+/// subsequent hops are negotiated strictly inside the established tunnel stream.
+pub async fn connect_via_proxy_chain(
+    chain: &[ProxyEndpoint],
+    target: &ProxyTarget,
+    connect_timeout: Duration,
+    handshake_timeout: Duration,
+) -> Result<ProxyStream, ProxyError> {
+    let Some(first) = chain.first() else {
+        return Err(ProxyError::EmptyChain);
+    };
+    if chain.len() == 1 {
+        return connect_via_proxy(first, target, connect_timeout, handshake_timeout).await;
+    }
+
+    let total = chain.len();
+    let tcp = connect_tcp_with_bind(
+        &first.host,
+        first.port,
+        first.outbound_bind.as_ref(),
+        connect_timeout,
+    )
+    .await
+    .map_err(|source| ProxyError::ChainHopFailed {
+        hop: 1,
+        total,
+        endpoint: format!("{}:{}", first.host, first.port),
+        source: Box::new(source),
+    })?;
+
+    let mut stream = ProxyStream::new(tcp, Vec::new());
+
+    for (idx, hop) in chain.iter().enumerate() {
+        let hop_target = match chain.get(idx + 1) {
+            Some(next) => endpoint_as_target(next),
+            None => target.clone(),
+        };
+        let label = format!("{}:{}", hop.host, hop.port);
+        match hop.kind {
+            ProxyKind::Socks5 => {
+                stream = timeout(
+                    handshake_timeout,
+                    socks5::handshake(stream, &hop_target, hop.credentials.as_ref()),
+                )
+                .await
+                .map_err(|_| ProxyError::Timeout(handshake_timeout))
+                .and_then(|res| res)
+                .map_err(|source| ProxyError::ChainHopFailed {
+                    hop: idx + 1,
+                    total,
+                    endpoint: label,
+                    source: Box::new(source),
+                })?;
+            }
+            ProxyKind::Http => {
+                let leftover = timeout(
+                    handshake_timeout,
+                    http_connect::handshake_raw(&mut stream, &hop_target, hop.credentials.as_ref()),
+                )
+                .await
+                .map_err(|_| ProxyError::Timeout(handshake_timeout))
+                .and_then(|res| res)
+                .map_err(|source| ProxyError::ChainHopFailed {
+                    hop: idx + 1,
+                    total,
+                    endpoint: label,
+                    source: Box::new(source),
+                })?;
+                stream.prepend_prefix(leftover);
+            }
+        }
+    }
+
+    Ok(stream)
 }
 
 /// Connects to `endpoint` and performs the SOCKS5 or HTTP CONNECT handshake toward `target`.
@@ -138,4 +237,116 @@ fn configure_tcp(stream: &TcpStream) {
         .with_time(Duration::from_secs(60))
         .with_interval(Duration::from_secs(15));
     let _ = sock.set_tcp_keepalive(&ka);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn connect_via_proxy_chain_2hop_socks5_then_http_connect() {
+        // Echo server as final target.
+        let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = echo_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = echo_listener.accept().await {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = s.read(&mut buf).await {
+                    let _ = s.write_all(&buf[..n]).await;
+                }
+            }
+        });
+
+        let hop2_http =
+            mock_server::start_mock_http_connect("127.0.0.1:0", None, Some(echo_addr), Vec::new())
+                .await
+                .unwrap();
+        let hop1_socks = mock_server::start_mock_socks5("127.0.0.1:0", None, Some(hop2_http.addr))
+            .await
+            .unwrap();
+
+        let chain = vec![
+            ProxyEndpoint {
+                kind: ProxyKind::Socks5,
+                host: hop1_socks.addr.ip().to_string(),
+                port: hop1_socks.addr.port(),
+                credentials: None,
+                outbound_bind: None,
+            },
+            ProxyEndpoint {
+                kind: ProxyKind::Http,
+                host: hop2_http.addr.ip().to_string(),
+                port: hop2_http.addr.port(),
+                credentials: None,
+                outbound_bind: None,
+            },
+        ];
+
+        let target = ProxyTarget::Domain("example.test".into(), 443);
+        let mut stream = connect_via_proxy_chain(
+            &chain,
+            &target,
+            Duration::from_secs(3),
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+
+        stream.write_all(b"CHAIN-OK").await.unwrap();
+        let mut resp = [0u8; 8];
+        stream.read_exact(&mut resp).await.unwrap();
+        assert_eq!(&resp, b"CHAIN-OK");
+
+        // Verify hop 1 saw CONNECT to hop 2, and hop 2 saw CONNECT to final domain.
+        let r1 = hop1_socks.recorded();
+        let r2 = hop2_http.recorded();
+        assert_eq!(r1.len(), 1);
+        assert_eq!(r1[0].port, hop2_http.addr.port());
+        assert_eq!(r2.len(), 1);
+        assert_eq!(r2[0].target, "example.test");
+        assert_eq!(r2[0].port, 443);
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_chain_reports_failing_hop() {
+        let dead_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let chain = vec![
+            ProxyEndpoint {
+                kind: ProxyKind::Socks5,
+                host: "127.0.0.1".into(),
+                port: dead_port,
+                credentials: None,
+                outbound_bind: None,
+            },
+            ProxyEndpoint {
+                kind: ProxyKind::Http,
+                host: "127.0.0.1".into(),
+                port: 8080,
+                credentials: None,
+                outbound_bind: None,
+            },
+        ];
+        let err = connect_via_proxy_chain(
+            &chain,
+            &ProxyTarget::Domain("example.com".into(), 80),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(
+            err,
+            ProxyError::ChainHopFailed {
+                hop: 1,
+                total: 2,
+                ..
+            }
+        ));
+    }
 }
