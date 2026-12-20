@@ -1,0 +1,5 @@
+# Statically link the MSVC C runtime so Easy-Proxy binaries (especially
+# `easy-proxy-service.exe`) run on clean Windows 10/11 installations without
+# requiring the Visual C++ Redistributable (`vcruntime140.dll`).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

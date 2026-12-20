@@ -152,6 +152,13 @@ jobs:
           & powershell.exe @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Guard - shipped binaries must not import VC runtime DLLs
+        run: |
+          $targetDir = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+          $bins = @("easy-proxy-service.exe", "approute-app.exe") | ForEach-Object { Join-Path $targetDir "release/$_" }
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-pe-imports.ps1 @bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Publish GitHub Release with signed updater assets
         uses: softprops/action-gh-release@v2
         with:

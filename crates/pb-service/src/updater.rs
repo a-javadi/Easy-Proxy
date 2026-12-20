@@ -47,7 +47,12 @@ pub const MAX_INSTALLER_BYTES: u64 = 128 * 1024 * 1024;
 
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MANIFEST_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-const INSTALLER_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+const INSTALLER_CONNECT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Maximum time without receiving any installer bytes before the download is aborted.
+/// (A fixed total timeout would abort healthy-but-slow downloads on poor connections.)
+const INSTALLER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Absolute safety cap for a single installer download (1 hour).
+const INSTALLER_TOTAL_TIMEOUT: Duration = Duration::from_secs(3600);
 const USER_AGENT: &str = concat!("Easy-Proxy-Updater/", env!("CARGO_PKG_VERSION"));
 
 /// Trusted hosts allowed for GitHub Release downloads and CDN redirects.
@@ -502,12 +507,16 @@ where
     }
 
     let version_str = latest.to_string();
-    let mut resp = client
-        .get(&platform.url)
-        .timeout(INSTALLER_REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| UpdateError::DownloadFailed(e.to_string()))?;
+    let download_started = std::time::Instant::now();
+    let mut resp = tokio::time::timeout(
+        INSTALLER_CONNECT_RESPONSE_TIMEOUT,
+        client.get(&platform.url).send(),
+    )
+    .await
+    .map_err(|_| {
+        UpdateError::DownloadFailed("timed out waiting for installer response headers".to_string())
+    })?
+    .map_err(|e| UpdateError::DownloadFailed(e.to_string()))?;
 
     if !resp.status().is_success() {
         return Err(UpdateError::DownloadFailed(format!(
@@ -538,11 +547,23 @@ where
         total_bytes,
     });
 
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| UpdateError::DownloadFailed(e.to_string()))?
-    {
+    loop {
+        if download_started.elapsed() > INSTALLER_TOTAL_TIMEOUT {
+            return Err(UpdateError::DownloadFailed(format!(
+                "installer download exceeded {} seconds",
+                INSTALLER_TOTAL_TIMEOUT.as_secs()
+            )));
+        }
+        let next = tokio::time::timeout(INSTALLER_IDLE_TIMEOUT, resp.chunk())
+            .await
+            .map_err(|_| {
+                UpdateError::DownloadFailed(format!(
+                    "download stalled: no data received for {} seconds",
+                    INSTALLER_IDLE_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(|e| UpdateError::DownloadFailed(e.to_string()))?;
+        let Some(chunk) = next else { break };
         let next_len = (bytes.len() as u64).saturating_add(chunk.len() as u64);
         if next_len > MAX_INSTALLER_BYTES {
             return Err(UpdateError::DownloadFailed(format!(
