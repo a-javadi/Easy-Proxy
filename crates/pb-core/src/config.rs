@@ -81,6 +81,45 @@ pub struct NetworkAdapterInfo {
     pub gateways: Vec<String>,
 }
 
+impl NetworkAdapterInfo {
+    /// Returns `true` when `ip` is a public/global unicast IPv6 address (`2000::/3`),
+    /// excluding loopback, link-local (`fe80::/10`), and ULA (`fc00::/7`, e.g. VirtualBox NAT `fd17:...`).
+    pub fn is_global_unicast_v6(ip: std::net::Ipv6Addr) -> bool {
+        !ip.is_loopback()
+            && !ip.is_unspecified()
+            && !ip.is_unicast_link_local()
+            && !ip.is_unique_local()
+            && !ip.is_multicast()
+            && (ip.segments()[0] & 0xe000) == 0x2000
+    }
+
+    /// Returns whether this adapter appears capable of routing an outbound IPv6 connection to `dst`.
+    ///
+    /// Used before locally accepting an IPv6 TCP SYN for `Target::Adapter`: if the bound adapter
+    /// lacks a matching IPv6 scope (e.g. only link-local `fe80::` or NAT ULA `fd17::` for a public
+    /// destination `2606:4700::`), rejecting the SYN with an immediate TCP `RST` lets Happy Eyeballs
+    /// fall back to IPv4 instead of stalling on a locally established IPv6 socket.
+    pub fn can_route_ipv6(&self, dst: std::net::Ipv6Addr) -> bool {
+        if !self.is_up {
+            return false;
+        }
+        let parsed: Vec<std::net::Ipv6Addr> = self
+            .ipv6_addrs
+            .iter()
+            .filter_map(|s| s.parse::<std::net::Ipv6Addr>().ok())
+            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+            .collect();
+
+        if dst.is_unicast_link_local() {
+            return self.if_index_v6.is_some() || !parsed.is_empty();
+        }
+        if dst.is_unique_local() {
+            return parsed.iter().any(|ip| !ip.is_unicast_link_local());
+        }
+        parsed.iter().copied().any(Self::is_global_unicast_v6)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxyKind {
@@ -582,5 +621,46 @@ mod tests {
         );
         let legacy_proxy: Proxy = serde_json::from_str(&legacy_proxy_json).unwrap();
         assert!(legacy_proxy.adapter_id.is_none());
+    }
+
+    #[test]
+    fn adapter_can_route_ipv6_distinguishes_link_local_ula_and_global() {
+        let public_dst: std::net::Ipv6Addr = "2606:4700::6810:84e5".parse().unwrap();
+        let ula_dst: std::net::Ipv6Addr = "fd17:625c:f037:2::1".parse().unwrap();
+        let ll_dst: std::net::Ipv6Addr = "fe80::1".parse().unwrap();
+
+        let mk = |is_up: bool, addrs: &[&str]| NetworkAdapterInfo {
+            id: "{NIC}".into(),
+            name: "Ethernet".into(),
+            description: "NIC".into(),
+            kind: NetworkAdapterKind::Ethernet,
+            is_up,
+            is_virtual: false,
+            if_index_v4: Some(1),
+            if_index_v6: Some(1),
+            ipv4_addrs: vec!["10.0.2.15".into()],
+            ipv6_addrs: addrs.iter().map(|s| (*s).to_string()).collect(),
+            gateways: vec![],
+        };
+
+        // Link-local only (typical Wi-Fi without IPv6) cannot reach public or ULA IPv6.
+        let ll_only = mk(true, &["fe80::1234"]);
+        assert!(!ll_only.can_route_ipv6(public_dst));
+        assert!(!ll_only.can_route_ipv6(ula_dst));
+        assert!(ll_only.can_route_ipv6(ll_dst));
+
+        // ULA only (e.g. VirtualBox NAT fd17::) cannot reach public IPv6, only ULA/link-local.
+        let ula_only = mk(true, &["fe80::1", "fd17:625c:f037:2:2d10:79b1:b3e5:21d5"]);
+        assert!(!ula_only.can_route_ipv6(public_dst));
+        assert!(ula_only.can_route_ipv6(ula_dst));
+
+        // Global unicast adapter can reach public, ULA, and link-local destinations.
+        let global = mk(true, &["fe80::1", "2001:db8::42"]);
+        assert!(global.can_route_ipv6(public_dst));
+        assert!(global.can_route_ipv6(ula_dst));
+        assert!(global.can_route_ipv6(ll_dst));
+
+        // Disconnected adapter never routes IPv6.
+        assert!(!mk(false, &["2001:db8::42"]).can_route_ipv6(public_dst));
     }
 }

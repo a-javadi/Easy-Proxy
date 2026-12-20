@@ -11,9 +11,9 @@
 pub mod watchdog;
 pub mod windivert_ffi;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -24,8 +24,8 @@ use dashmap::DashMap;
 use pb_core::flow::FlowInsert;
 use pb_core::{
     ClientFlowKey, Config, ConnEvent, ConnState, Decider, Decision, EngineStatus, Event, EventSink,
-    FlowTable, FlowTarget, InterceptCtx, InterceptHandle, Interceptor, Ipv6Policy, NewConn,
-    ProcessTracker, RelayPeerKey, Target,
+    FlowTable, FlowTarget, InterceptCtx, InterceptHandle, Interceptor, Ipv6Policy,
+    NetworkAdapterInfo, NewConn, ProcessTracker, RelayPeerKey, Target,
 };
 use pb_procinfo::{lookup_tcp_pid, ProcessMonitor};
 use tracing::{debug, info, warn};
@@ -111,6 +111,7 @@ struct Shared {
     tracker: Arc<ProcessTracker>,
     monitor: Option<Arc<ProcessMonitor>>,
     pid_map: DashMap<SocketPidKey, (u32, Instant)>,
+    adapter_cache: Mutex<Option<(Instant, Vec<NetworkAdapterInfo>)>>,
     /// Stores the original client `(IfIdx, SubIfIdx)` per `flow.id` so reflected `Relay -> App`
     /// packets are always injected inbound on the exact interface owning `C_ip` (fixes Windows
     /// Strong Host Model drops on multi-homed machines or when a TUN VPN has an equal-metric route).
@@ -230,6 +231,7 @@ impl Interceptor for WinDivertInterceptor {
             tracker: Arc::clone(&self.tracker),
             monitor: self.monitor.clone(),
             pid_map: DashMap::new(),
+            adapter_cache: Mutex::new(None),
             flow_ifidx: DashMap::new(),
             pending_syns: PendingSynQueue::new(PENDING_SYN_CAP, PENDING_SYN_TIMEOUT),
             stop_flag: AtomicBool::new(false),
@@ -786,16 +788,38 @@ fn apply_syn_decision(
                     None => PacketOutcome::DropOrParked,
                 };
             }
-            Ipv6Policy::Redirect => match shared.relay_port_v6 {
-                Some(p6) => p6,
-                None => {
-                    // Fail-closed: reject IPv6 with RST so app falls back to IPv4
-                    return match build_rst_from_syn(pkt) {
-                        Some(rst) => PacketOutcome::SendRst(rst),
-                        None => PacketOutcome::DropOrParked,
-                    };
+            Ipv6Policy::Redirect => {
+                // Before accepting an IPv6 TCP SYN locally for a bound adapter, verify that the
+                // adapter actually has a routable IPv6 address for this destination scope.
+                // Rejecting unreachable IPv6 SYNs with an immediate RST preserves Happy Eyeballs
+                // fallback to IPv4 (e.g. on link-local-only Wi-Fi or VirtualBox NAT ULA `fd17::`).
+                if let FlowTarget::Adapter(ref adapter_id) = flow_target {
+                    if let IpAddr::V6(dst_v6) = meta.dst_ip {
+                        if !adapter_can_route_ipv6(shared, adapter_id, dst_v6) {
+                            debug!(
+                                pid,
+                                adapter_id = %adapter_id,
+                                dst = %conn.dst,
+                                "rejecting IPv6 SYN with RST: bound adapter has no routable IPv6 for destination"
+                            );
+                            return match build_rst_from_syn(pkt) {
+                                Some(rst) => PacketOutcome::SendRst(rst),
+                                None => PacketOutcome::DropOrParked,
+                            };
+                        }
+                    }
                 }
-            },
+                match shared.relay_port_v6 {
+                    Some(p6) => p6,
+                    None => {
+                        // Fail-closed: reject IPv6 with RST so app falls back to IPv4
+                        return match build_rst_from_syn(pkt) {
+                            Some(rst) => PacketOutcome::SendRst(rst),
+                            None => PacketOutcome::DropOrParked,
+                        };
+                    }
+                }
+            }
         }
     } else {
         shared.relay_port_v4
@@ -874,6 +898,24 @@ fn dispatch_syn_with_pid(shared: &Shared, pkt: &mut [u8], addr: &mut WinDivertAd
         }
         PacketOutcome::DropOrParked => {}
     }
+}
+
+fn adapter_can_route_ipv6(shared: &Shared, adapter_id: &str, dst: Ipv6Addr) -> bool {
+    let mut guard = shared
+        .adapter_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let needs_refresh = guard
+        .as_ref()
+        .is_none_or(|(ts, _)| ts.elapsed() >= Duration::from_secs(2));
+    if needs_refresh {
+        let list = pb_procinfo::list_network_adapters();
+        *guard = Some((Instant::now(), list));
+    }
+    guard
+        .as_ref()
+        .and_then(|(_, list)| list.iter().find(|a| a.id == adapter_id))
+        .is_some_and(|info| info.can_route_ipv6(dst))
 }
 
 #[cfg(test)]
