@@ -36,6 +36,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Route,
   Search,
   Server,
   Shield,
@@ -104,7 +105,7 @@ function buildRouteEdge(opts: {
   const isProxy = target.type === 'proxy';
   const isAdapter = target.type === 'adapter';
   const stroke = isDirect
-    ? '#64748b'
+    ? '#0284c7'
     : isBlock
       ? '#e11d48'
       : isAdapter
@@ -673,46 +674,54 @@ function SpecialNodeCard({ data }: NodeProps<SpecialFlowNode>) {
   return (
     <div
       dir={data.uiDir}
-      className={`relative w-[276px] rounded-2xl border px-3.5 py-3 shadow-sm ${
+      title={isBlock ? undefined : t('canvas.directTooltip')}
+      className={`relative w-[276px] rounded-2xl px-3.5 py-3 shadow-sm ${
         isBlock
-          ? 'border-rose-200 bg-rose-50/70 dark:border-rose-900/70 dark:bg-rose-950/30'
-          : 'border-slate-200 bg-slate-50/90 dark:border-slate-700/80 dark:bg-slate-900/90'
+          ? 'border border-rose-200 bg-rose-50/70 dark:border-rose-900/70 dark:bg-rose-950/30'
+          : 'border-2 border-dashed border-sky-300 bg-sky-50/70 dark:border-sky-800/80 dark:bg-sky-950/25'
       }`}
     >
       <Handle
         type="target"
         position={Position.Left}
         className={`!h-3.5 !w-3.5 !border-2 !border-white dark:!border-slate-900 ${
-          isBlock ? '!bg-rose-600' : '!bg-slate-500'
+          isBlock ? '!bg-rose-600' : '!bg-sky-600'
         }`}
       />
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <div
-            className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
               isBlock
                 ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/60 dark:text-rose-300'
-                : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                : 'bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300'
             }`}
           >
-            {isBlock ? <Ban className="h-4 w-4" /> : <Globe className="h-4 w-4" />}
+            {isBlock ? <Ban className="h-4 w-4" /> : <Route className="h-4 w-4" />}
           </div>
-          <div>
-            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {isBlock ? t('canvas.blockTitle') : t('canvas.directTitle')}
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {isBlock ? t('canvas.blockTitle') : t('canvas.directTitle')}
+              </span>
+              {!isBlock && (
+                <span className="shrink-0 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-950 dark:text-sky-300">
+                  {t('canvas.directBadge')}
+                </span>
+              )}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
               {isBlock ? t('canvas.blockSubtitle') : t('canvas.directSubtitle')}
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {data.isDefault && (
             <span
               className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
                 isBlock
                   ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
-                  : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                  : 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
               }`}
             >
               {t('canvas.defaultBadge')}
@@ -1006,7 +1015,7 @@ function CanvasInner({
     }
 
     if (config.proxies.length > 0) {
-      rightY += 12;
+      rightY += 28;
     }
 
     nextNodes.push({

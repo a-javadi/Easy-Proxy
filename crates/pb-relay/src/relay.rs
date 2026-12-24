@@ -15,8 +15,8 @@ use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
 use chrono::Utc;
 use pb_core::{
-    Config, ConnEvent, ConnState, DomainMode, Event, EventSink, FlowTable, FlowTarget,
-    NetworkAdapterInfo, RelayPeerKey, Target,
+    BreakerDecision, Config, ConnEvent, ConnState, DomainMode, Event, EventSink, FlowTable,
+    FlowTarget, LoopCircuitBreaker, NetworkAdapterInfo, RelayPeerKey, Target,
 };
 use pb_proxy::{
     connect_socket_addr_with_bind, connect_via_proxy_chain, OutboundBind, ProxyCredentials,
@@ -57,6 +57,7 @@ pub struct RelayStats {
     pub active_connections: AtomicU64,
     pub unauthorized_rejected: AtomicU64,
     pub concurrency_rejected: AtomicU64,
+    pub circuit_breaker_tripped: AtomicU64,
     pub upstream_failed: AtomicU64,
     pub total_bytes_up: AtomicU64,
     pub total_bytes_down: AtomicU64,
@@ -140,6 +141,7 @@ impl RelayServer {
             stats: self.stats,
             sem,
             adapter_cache: AdapterCache::default(),
+            circuit_breaker: Arc::new(LoopCircuitBreaker::default()),
         });
 
         let v6_task = self.listener_v6.map(|l6| {
@@ -190,6 +192,7 @@ struct RelayCtx {
     stats: Arc<RelayStats>,
     sem: Arc<Semaphore>,
     adapter_cache: AdapterCache,
+    circuit_breaker: Arc<LoopCircuitBreaker>,
 }
 
 async fn accept_loop(
@@ -252,13 +255,34 @@ async fn handle_connection(mut client: TcpStream, peer_addr: SocketAddr, ctx: Ar
         return;
     };
 
+    let orig_dst = flow.orig_dst();
+    match ctx.circuit_breaker.check(flow.pid, orig_dst) {
+        BreakerDecision::Allow => {}
+        BreakerDecision::TrippedNow => {
+            ctx.stats
+                .circuit_breaker_tripped
+                .fetch_add(1, Ordering::Relaxed);
+            let msg = format!(
+                "Loop circuit breaker tripped for `{}` (PID {}) connecting to {orig_dst}; pausing repeated flows briefly.",
+                flow.exe, flow.pid
+            );
+            warn!("{msg}");
+            ctx.events.emit(Event::Warning(msg));
+            reset_and_drop(client);
+            return;
+        }
+        BreakerDecision::Open => {
+            reset_and_drop(client);
+            return;
+        }
+    }
+
     configure_tcp(&client);
     flow.mark_established(ctx.flows.now_ms());
     ctx.stats.total_connections.fetch_add(1, Ordering::Relaxed);
     ctx.stats.active_connections.fetch_add(1, Ordering::Relaxed);
 
     let cfg = ctx.config.load();
-    let orig_dst = flow.orig_dst();
     let target_enum = flow.target.to_target();
 
     // 1. Optional read-only domain sniffing (SNI / HTTP Host)

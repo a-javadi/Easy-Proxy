@@ -34,6 +34,7 @@ export function TopBar({ onOpenSettings, onRequestStop }: TopBarProps) {
   const setViewMode = useAppStore((s) => s.setViewMode);
   const stats = useAppStore((s) => s.stats);
   const config = useAppStore((s) => s.config);
+  const appVersion = useAppStore((s) => s.appVersion);
   const networkAdapters = useAppStore((s) => s.networkAdapters);
   const startEngine = useAppStore((s) => s.startEngine);
   const updateSettings = useAppStore((s) => s.updateSettings);
@@ -81,8 +82,19 @@ export function TopBar({ onOpenSettings, onRequestStop }: TopBarProps) {
             <GitBranch className="h-4 w-4" />
           </div>
           <div className="leading-tight">
-            <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              {t('app.name')}
+            <div className="flex items-center gap-1.5">
+              <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                {t('app.name')}
+              </span>
+              <button
+                type="button"
+                dir="ltr"
+                onClick={onOpenSettings}
+                title={t('updates.sectionTitle')}
+                className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 transition hover:bg-slate-200 hover:text-slate-900 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+              >
+                v{appVersion}
+              </button>
             </div>
             <div className="hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
               {t('app.subtitle')}

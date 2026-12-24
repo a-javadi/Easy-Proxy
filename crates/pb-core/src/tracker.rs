@@ -407,6 +407,45 @@ impl ProcessTracker {
         groups
     }
 
+    /// Returns every live process PID that descends from any PID in `root_pids`,
+    /// mapped to the nearest matching root ancestor PID.
+    ///
+    /// Used by the service Loop Guard so helper subprocesses spawned by a local
+    /// proxy listener (e.g. a GUI core spawning `sing-box.exe` / `xray.exe`) inherit
+    /// the same bypass/adapter protection and never loop back through Easy-Proxy.
+    pub fn descendants_of(&self, root_pids: &HashSet<u32>) -> HashMap<u32, u32> {
+        let mut out = HashMap::new();
+        if root_pids.is_empty() {
+            return out;
+        }
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        for (&pid, &ct) in &guard.live_by_pid {
+            if root_pids.contains(&pid) {
+                continue;
+            }
+            let Some(rec) = guard.records.get(&ProcessKey {
+                pid,
+                creation_time: ct,
+            }) else {
+                continue;
+            };
+            let mut cur_parent = rec.parent_key;
+            let mut depth = 0usize;
+            while let Some(pkey) = cur_parent {
+                if depth >= MAX_ANCESTOR_DEPTH {
+                    break;
+                }
+                if root_pids.contains(&pkey.pid) {
+                    out.insert(pid, pkey.pid);
+                    break;
+                }
+                cur_parent = guard.records.get(&pkey).and_then(|p| p.parent_key);
+                depth += 1;
+            }
+        }
+        out
+    }
+
     #[cfg(test)]
     pub fn total_records(&self) -> usize {
         self.inner
@@ -1159,5 +1198,24 @@ mod tests {
 
         tracker.on_process_exit(102, 30);
         assert_eq!(tracker.lookup_match(102), None);
+    }
+
+    #[test]
+    fn descendants_of_finds_live_children_and_grandchildren() {
+        let tracker = ProcessTracker::new();
+        tracker.on_process_start(10, 1, None, r"C:\Apps\hiddify.exe");
+        tracker.on_process_start(11, 2, Some(10), r"C:\Apps\sing-box.exe");
+        tracker.on_process_start(12, 3, Some(11), r"C:\Apps\dns-helper.exe");
+        tracker.on_process_start(20, 4, None, r"C:\Apps\chrome.exe");
+
+        // Exit middle process (11); grandchild (12) still traces back to root (10).
+        tracker.on_process_exit(11, 2);
+
+        let roots: HashSet<u32> = [10].into_iter().collect();
+        let desc = tracker.descendants_of(&roots);
+        assert_eq!(desc.get(&12), Some(&10));
+        assert!(!desc.contains_key(&10));
+        assert!(!desc.contains_key(&11));
+        assert!(!desc.contains_key(&20));
     }
 }

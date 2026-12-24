@@ -10,9 +10,9 @@ use arc_swap::ArcSwap;
 use chrono::Utc;
 use dashmap::DashMap;
 use pb_core::{
-    clean_exe_path, normalize_exe_path, Config, ConfigError, DnsHealth, EngineStatus, Event,
-    EventSink, Interceptor, ProcessTracker, Proxy, ProxyHealth, ProxyHealthState, UpdatePhase,
-    UpdateProgress,
+    analyze_routing_graph, clean_exe_path, normalize_exe_path, Config, ConfigError, DnsHealth,
+    EngineStatus, Event, EventSink, Interceptor, ProcessTracker, Proxy, ProxyHealth,
+    ProxyHealthState, UpdatePhase, UpdateProgress,
 };
 use pb_intercept::MockInterceptor;
 use pb_procinfo::{
@@ -298,6 +298,7 @@ impl ServiceRuntime {
                     .apply_config(config.clone())
                     .map_err(|e| map_anyhow_error(&e))?;
                 self.refresh_loop_guard_now(&config);
+                self.emit_graph_warnings(&config);
                 self.prune_proxy_health(&config);
                 if self.engine.status() == EngineStatus::Running {
                     self.dns_manager
@@ -335,6 +336,7 @@ impl ServiceRuntime {
                     .apply_config(config.clone())
                     .map_err(|e| map_anyhow_error(&e))?;
                 self.refresh_loop_guard_now(&config);
+                self.emit_graph_warnings(&config);
                 self.prune_proxy_health(&config);
                 self.engine
                     .start()
@@ -610,6 +612,14 @@ impl ServiceRuntime {
         refresh_loop_guard_for_engine(&self.engine, cfg);
     }
 
+    fn emit_graph_warnings(&self, cfg: &Config) {
+        let adapters = pb_procinfo::list_network_adapters();
+        let report = analyze_routing_graph(cfg, &adapters);
+        for warning in report.warnings() {
+            self.events.emit(Event::Warning(warning.message.clone()));
+        }
+    }
+
     fn prune_proxy_health(&self, cfg: &Config) {
         let valid: HashSet<Uuid> = cfg.proxies.iter().map(|p| p.id).collect();
         self.proxy_health.retain(|id, _| valid.contains(id));
@@ -760,6 +770,23 @@ fn refresh_loop_guard_for_engine(engine: &Engine, cfg: &Config) {
                         }
                     })
                     .or_insert_with(|| adapter_id.clone());
+            }
+        }
+    }
+    // Also protect helper subprocesses spawned by a local proxy listener PID.
+    let listener_roots: HashSet<u32> = bindings.keys().copied().collect();
+    if !listener_roots.is_empty() {
+        let own_pid = std::process::id();
+        for (child_pid, root_pid) in engine
+            .rule_engine()
+            .tracker()
+            .descendants_of(&listener_roots)
+        {
+            if child_pid == 0 || child_pid == 4 || child_pid == own_pid {
+                continue;
+            }
+            if let Some(inherited_adapter) = bindings.get(&root_pid).cloned() {
+                bindings.entry(child_pid).or_insert(inherited_adapter);
             }
         }
     }

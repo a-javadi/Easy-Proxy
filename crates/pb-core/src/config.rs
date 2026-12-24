@@ -480,11 +480,10 @@ impl Config {
                     reason: e.to_string(),
                 })?;
         }
-        for proxy in &self.proxies {
-            self.resolve_proxy_chain(proxy.id)?;
-        }
+        // Validate proxy chains and transitive Proxy <-> DNS bootstrap cycles.
+        crate::graph_guard::validate_no_cycles(self)?;
 
-        // Validate DNS servers, references, and bootstrap loop freedom.
+        // Validate DNS servers and references.
         let dns_ids: std::collections::HashSet<Uuid> =
             self.dns_servers.iter().map(|d| d.id).collect();
         for dns in &self.dns_servers {
@@ -538,18 +537,6 @@ impl Config {
                         return Err(ConfigError::InvalidDnsServer {
                             name: dns.name.clone(),
                             reason: "DoT endpoint must be a host or IP without scheme".into(),
-                        });
-                    }
-                }
-            }
-            if let Target::Proxy(proxy_id) = dns.route_via {
-                if let Some(proxy) = self.proxies.iter().find(|p| p.id == proxy_id) {
-                    let host_clean = proxy.host.trim().trim_matches(['[', ']']);
-                    let is_ip_literal = host_clean.parse::<IpAddr>().is_ok();
-                    if !is_ip_literal && proxy.dns_server_id == Some(dns.id) {
-                        return Err(ConfigError::DnsBootstrapLoop {
-                            dns_id: dns.id,
-                            proxy_id,
                         });
                     }
                 }
