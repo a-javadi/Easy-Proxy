@@ -13,6 +13,8 @@ import {
   type Config,
   type ConnEvent,
   type DeleteProxyMode,
+  type DnsHealth,
+  type DnsServerInput,
   type EngineStatus,
   type NetworkAdapterInfo,
   type ProxyHealth,
@@ -61,6 +63,8 @@ interface AppStore {
   proxyHealth: Record<string, ProxyHealth>;
   testingProxyIds: Record<string, boolean>;
   testingAllProxies: boolean;
+  dnsHealth: Record<string, DnsHealth>;
+  testingDnsIds: Record<string, boolean>;
   stats: StatsSnapshot | null;
   recentConnections: ConnEvent[];
   connectionsPaused: boolean;
@@ -116,6 +120,16 @@ interface AppStore {
   refreshNetworkAdapters: () => Promise<void>;
   testProxy: (id: string) => Promise<ProxyHealth | null>;
   testAllProxies: () => Promise<Record<string, ProxyHealth> | null>;
+
+  addDnsServer: (input: DnsServerInput) => Promise<void>;
+  updateDnsServer: (id: string, input: DnsServerInput) => Promise<void>;
+  deleteDnsServer: (id: string) => Promise<void>;
+  setDnsRouteVia: (dnsId: string, routeVia: Target) => Promise<void>;
+  setDefaultDns: (dnsId: string | null) => Promise<void>;
+  setProxyDns: (proxyId: string, dnsId: string | null) => Promise<void>;
+  setAppDns: (appId: string, dnsId: string | null) => Promise<void>;
+  setAdapterDns: (adapterId: string, dnsId: string | null) => Promise<void>;
+  testDnsServer: (id: string) => Promise<DnsHealth | null>;
 
   updateSettings: (partial: Partial<Settings>) => Promise<void>;
   setAutostartEnabled: (enabled: boolean) => Promise<void>;
@@ -246,6 +260,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   proxyHealth: {},
   testingProxyIds: {},
   testingAllProxies: false,
+  dnsHealth: {},
+  testingDnsIds: {},
   stats: null,
   recentConnections: [],
   connectionsPaused: false,
@@ -794,6 +810,105 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set({ config, lastError: null });
     } catch (err) {
       set({ config: prev, lastError: extractError(err) });
+    }
+  },
+
+  async addDnsServer(input) {
+    try {
+      const config = normalizeConfig(await api.addDnsServer(input));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    }
+  },
+
+  async updateDnsServer(id, input) {
+    try {
+      const config = normalizeConfig(await api.updateDnsServer(id, input));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    }
+  },
+
+  async deleteDnsServer(id) {
+    try {
+      const config = normalizeConfig(await api.deleteDnsServer(id));
+      set((s) => {
+        const nextHealth = { ...s.dnsHealth };
+        delete nextHealth[id];
+        return { config, dnsHealth: nextHealth, lastError: null };
+      });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+    }
+  },
+
+  async setDnsRouteVia(dnsId, routeVia) {
+    try {
+      const config = normalizeConfig(await api.setDnsRouteVia(dnsId, routeVia));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+    }
+  },
+
+  async setDefaultDns(dnsId) {
+    try {
+      const config = normalizeConfig(await api.setDefaultDns(dnsId));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+    }
+  },
+
+  async setProxyDns(proxyId, dnsId) {
+    try {
+      const config = normalizeConfig(await api.setProxyDns(proxyId, dnsId));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+    }
+  },
+
+  async setAppDns(appId, dnsId) {
+    try {
+      const config = normalizeConfig(await api.setAppDns(appId, dnsId));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+    }
+  },
+
+  async setAdapterDns(adapterId, dnsId) {
+    try {
+      const config = normalizeConfig(await api.setAdapterDns(adapterId, dnsId));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+    }
+  },
+
+  async testDnsServer(id) {
+    set((s) => ({ testingDnsIds: { ...s.testingDnsIds, [id]: true } }));
+    try {
+      const health = await api.testDnsServer(id);
+      set((s) => ({
+        dnsHealth: { ...s.dnsHealth, [id]: health },
+        lastError: null,
+      }));
+      return health;
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      return null;
+    } finally {
+      set((s) => {
+        const next = { ...s.testingDnsIds };
+        delete next[id];
+        return { testingDnsIds: next };
+      });
     }
   },
 

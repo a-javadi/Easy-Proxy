@@ -10,8 +10,9 @@ use arc_swap::ArcSwap;
 use chrono::Utc;
 use dashmap::DashMap;
 use pb_core::{
-    clean_exe_path, normalize_exe_path, Config, ConfigError, Event, EventSink, Interceptor,
-    ProcessTracker, Proxy, ProxyHealth, ProxyHealthState, UpdatePhase, UpdateProgress,
+    clean_exe_path, normalize_exe_path, Config, ConfigError, DnsHealth, EngineStatus, Event,
+    EventSink, Interceptor, ProcessTracker, Proxy, ProxyHealth, ProxyHealthState, UpdatePhase,
+    UpdateProgress,
 };
 use pb_intercept::MockInterceptor;
 use pb_procinfo::{
@@ -27,6 +28,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::credentials::{scrub_credentials_map, scrub_string, ServiceCredentials};
+use crate::dns_win::{DnsAdapterManager, DnsRestoreState};
 use crate::protocol::{RpcError, RpcMethod, RpcValue, ServiceInfo, ServiceMode, PROTOCOL_VERSION};
 
 const PROXY_HEALTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -46,6 +48,7 @@ pub struct ServiceRuntime {
     forward_task: Mutex<Option<JoinHandle<()>>>,
     proxy_health: Arc<DashMap<Uuid, ProxyHealth>>,
     loop_guard_task: AsyncMutex<Option<JoinHandle<()>>>,
+    dns_manager: AsyncMutex<DnsAdapterManager>,
     op_lock: AsyncMutex<()>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -66,16 +69,19 @@ impl ServiceRuntime {
             }
         };
 
+        let credentials = Arc::new(ServiceCredentials::new());
         let (interceptor, requires_elevation) = build_platform_interceptor(
             Arc::clone(&shared_config),
             Arc::clone(&tracker),
             monitor.clone(),
+            Arc::clone(&credentials),
         );
 
-        Self::with_shared_parts(
+        Self::with_shared_parts_and_creds(
             shared_config,
             tracker,
             monitor,
+            credentials,
             interceptor,
             requires_elevation,
             service_mode,
@@ -131,7 +137,26 @@ impl ServiceRuntime {
         requires_elevation: bool,
         service_mode: ServiceMode,
     ) -> Result<Self> {
-        let credentials = Arc::new(ServiceCredentials::new());
+        Self::with_shared_parts_and_creds(
+            shared_config,
+            tracker,
+            monitor,
+            Arc::new(ServiceCredentials::new()),
+            interceptor,
+            requires_elevation,
+            service_mode,
+        )
+    }
+
+    fn with_shared_parts_and_creds(
+        shared_config: Arc<ArcSwap<Config>>,
+        tracker: Arc<ProcessTracker>,
+        monitor: Option<Arc<ProcessMonitor>>,
+        credentials: Arc<ServiceCredentials>,
+        interceptor: Arc<dyn Interceptor>,
+        requires_elevation: bool,
+        service_mode: ServiceMode,
+    ) -> Result<Self> {
         let engine = Arc::new(Engine::with_shared_state(
             Arc::clone(&shared_config),
             Arc::clone(&tracker),
@@ -143,6 +168,11 @@ impl ServiceRuntime {
         let events = EventSink::new(2048);
         let engine_rx = engine.subscribe();
         let (shutdown_tx, _) = watch::channel(false);
+
+        let mut dns_manager = DnsAdapterManager::new(DnsRestoreState::default_path());
+        if service_mode != ServiceMode::Standalone {
+            dns_manager.recover_stale(&events);
+        }
 
         let runtime = Self {
             service_mode,
@@ -157,6 +187,7 @@ impl ServiceRuntime {
             forward_task: Mutex::new(None),
             proxy_health: Arc::new(DashMap::new()),
             loop_guard_task: AsyncMutex::new(None),
+            dns_manager: AsyncMutex::new(dns_manager),
             op_lock: AsyncMutex::new(()),
             shutdown_tx,
         };
@@ -268,6 +299,17 @@ impl ServiceRuntime {
                     .map_err(|e| map_anyhow_error(&e))?;
                 self.refresh_loop_guard_now(&config);
                 self.prune_proxy_health(&config);
+                if self.engine.status() == EngineStatus::Running {
+                    self.dns_manager
+                        .lock()
+                        .await
+                        .apply_config(
+                            Arc::clone(&self.shared_config),
+                            Arc::clone(&self.credentials) as Arc<dyn CredentialStore>,
+                            &self.events,
+                        )
+                        .await;
+                }
                 Ok(RpcValue::Status(self.engine.status()))
             }
             RpcMethod::StartEngine {
@@ -298,6 +340,15 @@ impl ServiceRuntime {
                     .start()
                     .await
                     .map_err(|e| map_anyhow_error(&e))?;
+                self.dns_manager
+                    .lock()
+                    .await
+                    .apply_config(
+                        Arc::clone(&self.shared_config),
+                        Arc::clone(&self.credentials) as Arc<dyn CredentialStore>,
+                        &self.events,
+                    )
+                    .await;
                 self.start_loop_guard_task().await;
                 Ok(RpcValue::Status(self.engine.status()))
             }
@@ -374,6 +425,44 @@ impl ServiceRuntime {
                 }
                 Ok(RpcValue::ProxyHealth(health))
             }
+            RpcMethod::TestDnsServer {
+                config,
+                mut credentials,
+                id,
+            } => {
+                if let Err(err) = config.validate() {
+                    scrub_credentials_map(&mut credentials);
+                    return Err(map_config_error(err));
+                }
+                let creds = ServiceCredentials::new();
+                creds.sync_from_map(std::mem::take(&mut credentials));
+                let health = match config.dns_servers.iter().find(|d| d.id == id) {
+                    Some(server) => {
+                        let h = pb_relay::test_dns_server(
+                            server,
+                            "example.com",
+                            &config,
+                            &creds,
+                            Duration::from_secs(5),
+                        )
+                        .await;
+                        self.events.emit(Event::DnsHealth {
+                            id,
+                            health: h.clone(),
+                        });
+                        h
+                    }
+                    None => DnsHealth {
+                        ok: false,
+                        latency_ms: None,
+                        resolved_ip: None,
+                        error: Some(format!("DNS server {id} not found")),
+                        checked_at: Utc::now(),
+                    },
+                };
+                creds.clear();
+                Ok(RpcValue::DnsHealth(health))
+            }
             RpcMethod::GetChildrenTree { config } => {
                 config.validate().map_err(map_config_error)?;
                 Ok(RpcValue::ChildrenTree(
@@ -437,6 +526,9 @@ impl ServiceRuntime {
                 if let Err(err) = self.stop_engine_locked().await {
                     warn!(error = %err, "failed to stop engine cleanly before update; proceeding");
                 }
+                if let Ok(mut dm) = self.dns_manager.try_lock() {
+                    dm.restore_all(&self.events);
+                }
                 self.credentials.clear();
 
                 self.events.emit(Event::UpdateProgress(UpdateProgress {
@@ -472,6 +564,9 @@ impl ServiceRuntime {
     pub async fn shutdown(&self) -> std::result::Result<(), RpcError> {
         let _op = self.op_lock.lock().await;
         self.stop_engine_locked().await?;
+        if let Ok(mut dm) = self.dns_manager.try_lock() {
+            dm.restore_all(&self.events);
+        }
         self.credentials.clear();
         self.request_shutdown_signal();
         Ok(())
@@ -490,6 +585,7 @@ impl ServiceRuntime {
                 handle.abort();
             }
         }
+        self.dns_manager.lock().await.restore_all(&self.events);
         self.engine.stop().await.map_err(|e| map_anyhow_error(&e))?;
         Ok(())
     }
@@ -624,6 +720,9 @@ impl Drop for ServiceRuntime {
             if let Some(handle) = lg.take() {
                 handle.abort();
             }
+        }
+        if let Ok(mut dm) = self.dns_manager.try_lock() {
+            dm.restore_all(&self.events);
         }
         self.credentials.clear();
     }
@@ -769,6 +868,11 @@ fn map_config_error(err: ConfigError) -> RpcError {
         | ConfigError::MissingUpstreamProxy { .. } => {
             RpcError::new("INVALID_PROXY_CHAIN", err.to_string())
         }
+        ConfigError::InvalidDnsServer { .. }
+        | ConfigError::MissingDnsServer { .. }
+        | ConfigError::DnsBootstrapLoop { .. } => {
+            RpcError::new("INVALID_DNS_CONFIG", err.to_string())
+        }
         ConfigError::Parse(_) => RpcError::new("INVALID_CONFIG_FILE", err.to_string()),
         ConfigError::Read { .. } | ConfigError::Write { .. } => {
             RpcError::new("CONFIG_IO_FAILED", err.to_string())
@@ -799,15 +903,53 @@ fn build_platform_interceptor(
     config: Arc<ArcSwap<Config>>,
     tracker: Arc<ProcessTracker>,
     monitor: Option<Arc<ProcessMonitor>>,
+    credentials: Arc<ServiceCredentials>,
 ) -> (Arc<dyn Interceptor>, bool) {
-    use pb_intercept::{WinDivertConfig, WinDivertInterceptor};
+    use pb_intercept::{DnsPacketHandler, WinDivertConfig, WinDivertInterceptor};
+    let rt_handle = tokio::runtime::Handle::try_current().ok();
+    let cfg_for_dns = Arc::clone(&config);
+    let dns_handler: DnsPacketHandler = Arc::new(move |dns_id, query, reply| {
+        let Some(ref handle) = rt_handle else {
+            reply(pb_relay::build_error_response(
+                &query,
+                pb_relay::RCODE_SERVFAIL,
+            ));
+            return;
+        };
+        let cfg = cfg_for_dns.load_full();
+        let creds = Arc::clone(&credentials);
+        handle.spawn(async move {
+            let Some(server) = cfg.dns_servers.iter().find(|d| d.id == dns_id) else {
+                reply(pb_relay::build_error_response(
+                    &query,
+                    pb_relay::RCODE_SERVFAIL,
+                ));
+                return;
+            };
+            let resp = match pb_relay::resolve_dns_query(
+                server,
+                &query,
+                &cfg,
+                creds.as_ref(),
+                Duration::from_secs(4),
+            )
+            .await
+            {
+                Ok(bytes) => bytes,
+                Err(pb_relay::DnsQueryError::Blocked) => {
+                    pb_relay::build_error_response(&query, pb_relay::RCODE_REFUSED)
+                }
+                Err(_) => pb_relay::build_error_response(&query, pb_relay::RCODE_SERVFAIL),
+            };
+            reply(resp);
+        });
+    });
+
     (
-        Arc::new(WinDivertInterceptor::new(
-            WinDivertConfig::default(),
-            config,
-            tracker,
-            monitor,
-        )),
+        Arc::new(
+            WinDivertInterceptor::new(WinDivertConfig::default(), config, tracker, monitor)
+                .with_dns_handler(dns_handler),
+        ),
         true,
     )
 }
@@ -817,6 +959,7 @@ fn build_platform_interceptor(
     _config: Arc<ArcSwap<Config>>,
     _tracker: Arc<ProcessTracker>,
     _monitor: Option<Arc<ProcessMonitor>>,
+    _credentials: Arc<ServiceCredentials>,
 ) -> (Arc<dyn Interceptor>, bool) {
     (Arc::new(MockInterceptor::new()), false)
 }
@@ -1034,6 +1177,7 @@ mod tests {
             credential_key: Some("proxy:1".into()),
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.proxies.push(Proxy {
             id: dead_id,
@@ -1045,6 +1189,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_id,
@@ -1054,6 +1199,7 @@ mod tests {
             target: Target::Proxy(proxy_id),
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
 
         let mut creds = HashMap::new();
@@ -1150,6 +1296,7 @@ mod tests {
                     credential_key: None,
                     adapter_id: None,
                     upstream_proxy_id: None,
+                    dns_server_id: None,
                 },
                 password: Some("draft-secret".into()),
                 test_url: "http://127.0.0.1:1/".into(),

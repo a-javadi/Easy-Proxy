@@ -102,12 +102,22 @@ pub struct UpdateProgress {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DnsHealth {
+    pub ok: bool,
+    pub latency_ms: Option<u64>,
+    pub resolved_ip: Option<String>,
+    pub error: Option<String>,
+    pub checked_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum Event {
     EngineState(EngineStatus),
     Connection(ConnEvent),
     Stats(StatsSnapshot),
     ProxyHealth { id: Uuid, health: ProxyHealth },
+    DnsHealth { id: Uuid, health: DnsHealth },
     UpdateProgress(UpdateProgress),
     Warning(String),
 }

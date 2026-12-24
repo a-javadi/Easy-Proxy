@@ -6,11 +6,13 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  Globe2,
   Layers,
   Link2,
   ListTree,
   Loader2,
   Network,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -21,7 +23,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getNormalizedExeKey, useAppStore } from '../store/useAppStore';
-import type { NetworkAdapterInfo, NetworkAdapterKind, Proxy } from '../types';
+import type { DnsServer, NetworkAdapterInfo, NetworkAdapterKind, Proxy } from '../types';
 import { AppChildrenPanel } from './AppChildrenModal';
 import { ProxyHealthBadge } from './ProxyHealthBadge';
 import { TargetSelect } from './TargetSelect';
@@ -33,6 +35,8 @@ interface ListViewProps {
   onOpenAddProxy: () => void;
   onEditProxy: (proxy: Proxy) => void;
   onDeleteProxy: (proxy: Proxy) => void;
+  onOpenAddDns: () => void;
+  onEditDns: (dns: DnsServer) => void;
 }
 
 function AdapterKindIcon({ kind, className }: { kind: NetworkAdapterKind; className?: string }) {
@@ -57,6 +61,8 @@ export function ListView({
   onOpenAddProxy,
   onEditProxy,
   onDeleteProxy,
+  onOpenAddDns,
+  onEditDns,
 }: ListViewProps) {
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
@@ -74,6 +80,16 @@ export function ListView({
   const setDefaultTarget = useAppStore((s) => s.setDefaultTarget);
   const setProxyAdapter = useAppStore((s) => s.setProxyAdapter);
   const setProxyUpstream = useAppStore((s) => s.setProxyUpstream);
+  const setDefaultDns = useAppStore((s) => s.setDefaultDns);
+  const setProxyDns = useAppStore((s) => s.setProxyDns);
+  const setAppDns = useAppStore((s) => s.setAppDns);
+  const setAdapterDns = useAppStore((s) => s.setAdapterDns);
+  const deleteDnsServer = useAppStore((s) => s.deleteDnsServer);
+  const testDnsServer = useAppStore((s) => s.testDnsServer);
+  const dnsHealth = useAppStore((s) => s.dnsHealth);
+  const testingDnsIds = useAppStore((s) => s.testingDnsIds);
+  const dnsServers = config?.dns_servers ?? [];
+  const adapterDns = config?.adapter_dns ?? {};
   const refreshNetworkAdapters = useAppStore((s) => s.refreshNetworkAdapters);
   const setAppChildren = useAppStore((s) => s.setAppChildren);
   const removeApp = useAppStore((s) => s.removeApp);
@@ -245,14 +261,31 @@ export function ListView({
               </div>
             </div>
 
-            <TargetSelect
-              ariaLabel={t('list.defaultRuleTitle')}
-              value={defaultTarget}
-              proxies={proxies}
-              proxyHealth={proxyHealth}
-              onChange={(target) => void setDefaultTarget(target)}
-              className="w-60 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 outline-none focus:border-indigo-500 dark:border-indigo-800 dark:bg-slate-950 dark:text-slate-100"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <TargetSelect
+                ariaLabel={t('list.defaultRuleTitle')}
+                value={defaultTarget}
+                proxies={proxies}
+                proxyHealth={proxyHealth}
+                onChange={(target) => void setDefaultTarget(target)}
+                className="w-60 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 outline-none focus:border-indigo-500 dark:border-indigo-800 dark:bg-slate-950 dark:text-slate-100"
+              />
+              {dnsServers.length > 0 && (
+                <select
+                  aria-label={t('dns.defaultLabel')}
+                  value={config?.settings.default_dns_id ?? ''}
+                  onChange={(e) => void setDefaultDns(e.target.value || null)}
+                  className="w-44 rounded-xl border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 outline-none focus:border-cyan-500 dark:border-cyan-900 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="">{t('dns.systemDns')}</option>
+                  {dnsServers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {t('dns.dnsPrefix')} {d.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
           </div>
 
           {/* Rules table */}
@@ -340,6 +373,22 @@ export function ListView({
                               onChange={(target) => void setAppTarget(app.id, target)}
                               className="w-56 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                             />
+                            {dnsServers.length > 0 && (
+                              <select
+                                aria-label={t('dns.sectionTitle')}
+                                title={t('dns.appTooltip')}
+                                value={app.dns_server_id ?? ''}
+                                onChange={(e) => void setAppDns(app.id, e.target.value || null)}
+                                className="mt-1.5 w-56 rounded-xl border border-cyan-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-800 outline-none focus:border-cyan-500 dark:border-cyan-900 dark:bg-slate-950 dark:text-slate-100"
+                              >
+                                <option value="">{t('dns.systemDns')}</option>
+                                {dnsServers.map((d) => (
+                                  <option key={d.id} value={d.id}>
+                                    {t('dns.dnsPrefix')} {d.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap items-center gap-2">
@@ -538,6 +587,24 @@ export function ListView({
                           </select>
                         </label>
                       </div>
+                      {dnsServers.length > 0 && (
+                        <label className="flex min-w-0 items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                          <Globe2 className="h-3.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-400" />
+                          <select
+                            aria-label={t('dns.sectionTitle')}
+                            value={proxy.dns_server_id ?? ''}
+                            onChange={(e) => void setProxyDns(proxy.id, e.target.value || null)}
+                            className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-800 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          >
+                            <option value="">{t('dns.systemDns')}</option>
+                            {dnsServers.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {t('dns.dnsPrefix')} {d.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
                       </div>
 
                       <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2 dark:border-slate-800">
@@ -671,6 +738,150 @@ export function ListView({
                             })}
                           </span>
                         )}
+                      </div>
+                      {dnsServers.length > 0 && (
+                        <label className="flex min-w-0 items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                          <Globe2 className="h-3.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-400" />
+                          <select
+                            aria-label={t('dns.sectionTitle')}
+                            value={adapterDns[adapter.id] ?? ''}
+                            onChange={(e) =>
+                              void setAdapterDns(adapter.id, e.target.value || null)
+                            }
+                            className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-800 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          >
+                            <option value="">{t('dns.systemDns')}</option>
+                            {dnsServers.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {t('dns.dnsPrefix')} {d.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* DNS Servers Management Card */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                  <Globe2 className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
+                  <span>
+                    {t('dns.sectionTitle')} ({dnsServers.length})
+                  </span>
+                </h2>
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  {t('dns.sectionDesc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenAddDns}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-cyan-700"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t('actions.addDns')}</span>
+              </button>
+            </div>
+
+            {dnsServers.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                {t('dns.empty')}
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {dnsServers.map((dns) => {
+                  const dh = dnsHealth[dns.id];
+                  const isTesting = Boolean(testingDnsIds[dns.id]);
+                  const rv = dns.route_via;
+                  const routeLabel =
+                    rv.type === 'direct'
+                      ? t('canvas.directTitle')
+                      : rv.type === 'block'
+                        ? t('canvas.blockTitle')
+                        : rv.type === 'proxy'
+                          ? (proxies.find((p) => p.id === rv.proxy_id)?.name ?? 'Proxy')
+                          : (networkAdapters.find((a) => a.id === rv.adapter_id)?.name ??
+                              rv.adapter_id);
+                  return (
+                    <div
+                      key={dns.id}
+                      className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                              {dns.name}
+                            </span>
+                            <span className="rounded-full bg-cyan-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300">
+                              {dns.kind}
+                            </span>
+                          </div>
+                          <div
+                            dir="ltr"
+                            className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400"
+                          >
+                            {dns.endpoint}
+                            {dns.port ? `:${dns.port}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onEditDns(dns)}
+                            title={t('actions.edit')}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteDnsServer(dns.id)}
+                            title={t('actions.delete')}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2 text-[11px] dark:border-slate-800">
+                        <span className="truncate text-slate-500 dark:text-slate-400">
+                          → {routeLabel}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {dh && (
+                            <span
+                              title={dh.error ?? dh.resolved_ip ?? undefined}
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                dh.ok
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                              }`}
+                            >
+                              {dh.ok ? `${dh.latency_ms ?? 0}ms` : 'ERR'}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isTesting}
+                            onClick={() => void testDnsServer(dns.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                          >
+                            {isTesting ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Zap className="h-3 w-3" />
+                            )}
+                            <span>{t('actions.test')}</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );

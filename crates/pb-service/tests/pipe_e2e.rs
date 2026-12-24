@@ -94,6 +94,7 @@ mod windows_e2e {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_id,
@@ -103,6 +104,7 @@ mod windows_e2e {
             target: Target::Proxy(proxy_id),
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
 
         let mut creds = HashMap::new();
@@ -169,6 +171,7 @@ mod windows_e2e {
                     credential_key: None,
                     adapter_id: None,
                     upstream_proxy_id: None,
+                    dns_server_id: None,
                 },
                 Some("draft-pw".into()),
                 "http://127.0.0.1:1/".into(),

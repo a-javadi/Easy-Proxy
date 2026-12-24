@@ -8,6 +8,8 @@ import type {
   Config,
   ConnEvent,
   DeleteProxyMode,
+  DnsHealth,
+  DnsServerInput,
   EngineStatus,
   NetworkAdapterInfo,
   ParsedProxyInfo,
@@ -141,6 +143,59 @@ export const api = {
       };
     }
     return invoke<Config>('set_proxy_upstream', { proxyId, upstreamProxyId });
+  },
+
+  async addDnsServer(input: DnsServerInput): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('add_dns_server', { input });
+  },
+
+  async updateDnsServer(id: string, input: DnsServerInput): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('update_dns_server', { id, input });
+  },
+
+  async deleteDnsServer(id: string): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('delete_dns_server', { id });
+  },
+
+  async setDnsRouteVia(dnsId: string, routeVia: Target): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('set_dns_route_via', { dnsId, routeVia });
+  },
+
+  async setDefaultDns(dnsId: string | null): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('set_default_dns', { dnsId });
+  },
+
+  async setProxyDns(proxyId: string, dnsId: string | null): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('set_proxy_dns', { proxyId, dnsId });
+  },
+
+  async setAppDns(appId: string, dnsId: string | null): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('set_app_dns', { appId, dnsId });
+  },
+
+  async setAdapterDns(adapterId: string, dnsId: string | null): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('set_adapter_dns', { adapterId, dnsId });
+  },
+
+  async testDnsServer(id: string): Promise<DnsHealth> {
+    if (!isTauriRuntime()) {
+      return {
+        ok: true,
+        latency_ms: 24,
+        resolved_ip: '93.184.216.34',
+        error: null,
+        checked_at: new Date().toISOString(),
+      };
+    }
+    return invoke<DnsHealth>('test_dns_server', { id });
   },
 
   async getConfig(): Promise<Config> {

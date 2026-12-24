@@ -8,6 +8,7 @@ pub mod pending;
 pub mod windows;
 
 pub use mock::{MockConnOutcome, MockInterceptor};
+pub use packet::{build_udp_response_packet, extract_udp_payload};
 pub use pending::{PendingSyn, PendingSynQueue, SocketPidKey};
 #[cfg(windows)]
-pub use windows::{WinDivertConfig, WinDivertInterceptor};
+pub use windows::{DnsPacketHandler, WinDivertConfig, WinDivertInterceptor};

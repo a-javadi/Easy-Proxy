@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Easy-Proxy",
   "mainBinaryName": "Easy-Proxy",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "dev.easyproxy.desktop",
   "build": {
     "beforeDevCommand": "npm --prefix ../ui run dev",

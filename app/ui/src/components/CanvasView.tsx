@@ -234,17 +234,25 @@ interface SpecialNodeData extends Record<string, unknown> {
   uiDir: 'rtl' | 'ltr';
 }
 
+interface DnsNodeData extends Record<string, unknown> {
+  dns: import('../types').DnsServer;
+  uiDir: 'rtl' | 'ltr';
+  onEdit: (dns: import('../types').DnsServer) => void;
+}
+
 type AppFlowNode = Node<AppNodeData, 'appNode'>;
 type DefaultRuleFlowNode = Node<DefaultRuleNodeData, 'defaultRuleNode'>;
 type ProxyFlowNode = Node<ProxyNodeData, 'proxyNode'>;
 type AdapterFlowNode = Node<AdapterNodeData, 'adapterNode'>;
 type SpecialFlowNode = Node<SpecialNodeData, 'specialNode'>;
+type DnsFlowNode = Node<DnsNodeData, 'dnsNode'>;
 type RouteNode =
   | AppFlowNode
   | DefaultRuleFlowNode
   | ProxyFlowNode
   | AdapterFlowNode
-  | SpecialFlowNode;
+  | SpecialFlowNode
+  | DnsFlowNode;
 
 function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
   const { t } = useTranslation();
@@ -721,12 +729,50 @@ function SpecialNodeCard({ data }: NodeProps<SpecialFlowNode>) {
   );
 }
 
+function DnsNodeCard({ data }: NodeProps<DnsFlowNode>) {
+  const { dns, uiDir, onEdit } = data;
+  return (
+    <div
+      dir={uiDir}
+      onClick={() => onEdit(dns)}
+      className="relative w-[256px] cursor-pointer rounded-2xl border border-cyan-200 bg-white px-3.5 py-2.5 shadow-sm transition hover:border-cyan-400 hover:shadow-md dark:border-cyan-900/70 dark:bg-slate-900"
+    >
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="dns-route-out"
+        className="!h-3 !w-3 !border-2 !border-white !bg-cyan-600 dark:!border-slate-900"
+      />
+      <div className="flex items-center gap-2.5">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-cyan-50 text-cyan-600 dark:bg-cyan-950/60 dark:text-cyan-400">
+          <Globe className="h-4 w-4" />
+        </div>
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+              {dns.name}
+            </span>
+            <span className="shrink-0 rounded-full bg-cyan-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300">
+              {dns.kind}
+            </span>
+          </div>
+          <div dir="ltr" className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+            {dns.endpoint}
+            {dns.port ? `:${dns.port}` : ''}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const NODE_TYPES: NodeTypes = {
   appNode: AppNodeCard,
   defaultRuleNode: DefaultRuleNodeCard,
   proxyNode: ProxyNodeCard,
   adapterNode: AdapterNodeCard,
   specialNode: SpecialNodeCard,
+  dnsNode: DnsNodeCard,
 };
 
 interface CanvasInnerProps {
@@ -735,6 +781,8 @@ interface CanvasInnerProps {
   onEditProxy: (proxy: Proxy) => void;
   onDeleteProxy: (proxy: Proxy) => void;
   onOpenChildren: (appId: string) => void;
+  onOpenAddDns: () => void;
+  onEditDns: (dns: import('../types').DnsServer) => void;
 }
 
 function CanvasInner({
@@ -743,6 +791,8 @@ function CanvasInner({
   onEditProxy,
   onDeleteProxy,
   onOpenChildren,
+  onOpenAddDns,
+  onEditDns,
 }: CanvasInnerProps) {
   const { t, i18n } = useTranslation();
   const uiDir: 'rtl' | 'ltr' = i18n.language === 'fa' ? 'rtl' : 'ltr';
@@ -1037,6 +1087,24 @@ function CanvasInner({
       adapterY += 124;
     }
 
+    // DNS servers sit cleanly below the app list in Column 1, wired via dotted cyan edges to route_via.
+    const dnsList = config.dns_servers ?? [];
+    let dnsY = 176 + filteredApps.length * 116 + (dnsList.length > 0 ? 40 : 0);
+    for (const dns of dnsList) {
+      nextNodes.push({
+        id: `dns:${dns.id}`,
+        type: 'dnsNode',
+        position: { x: 40, y: dnsY },
+        draggable: false,
+        data: {
+          dns,
+          uiDir,
+          onEdit: onEditDns,
+        },
+      });
+      dnsY += 96;
+    }
+
     const running = status.state === 'running';
     const now = Date.now();
     const proxySet = new Set(config.proxies.map((p) => p.id));
@@ -1089,6 +1157,30 @@ function CanvasInner({
       }
     }
 
+    for (const dns of dnsList) {
+      if (dns.route_via.type === 'proxy' && !proxySet.has(dns.route_via.proxy_id)) continue;
+      nextEdges.push({
+        id: `edge:dns-route:${dns.id}`,
+        source: `dns:${dns.id}`,
+        sourceHandle: 'dns-route-out',
+        target: targetToNodeId(dns.route_via),
+        type: 'default',
+        deletable: false,
+        animated: running && dns.route_via.type !== 'direct',
+        style: {
+          stroke: '#0891b2',
+          strokeWidth: 1.75,
+          strokeDasharray: '4 4',
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#0891b2',
+          width: 14,
+          height: 14,
+        },
+      });
+    }
+
     setNodes((prev) => {
       const prevById = new Map(prev.map((n) => [n.id, n]));
       return nextNodes.map((next) => {
@@ -1126,6 +1218,7 @@ function CanvasInner({
     handleTestProxy,
     onEditProxy,
     onDeleteProxy,
+    onEditDns,
     setNodes,
     setEdges,
   ]);
@@ -1372,6 +1465,14 @@ function CanvasInner({
           >
             <LayoutGrid className="h-3.5 w-3.5" />
             <span>{t('actions.autoLayout')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAddDns}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-cyan-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('actions.addDns')}</span>
           </button>
           <button
             type="button"

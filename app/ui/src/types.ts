@@ -1,4 +1,32 @@
 export type ProxyKind = 'socks5' | 'http';
+export type DnsKind = 'udp' | 'tcp' | 'doh' | 'dot';
+
+export interface DnsServer {
+  id: string;
+  name: string;
+  kind: DnsKind;
+  endpoint: string;
+  port?: number | null;
+  tls_server_name?: string | null;
+  route_via: Target;
+}
+
+export interface DnsServerInput {
+  name: string;
+  kind: DnsKind;
+  endpoint: string;
+  port?: number | null;
+  tls_server_name?: string | null;
+  route_via: Target;
+}
+
+export interface DnsHealth {
+  ok: boolean;
+  latency_ms: number | null;
+  resolved_ip: string | null;
+  error: string | null;
+  checked_at: string;
+}
 
 export type NetworkAdapterKind = 'wifi' | 'ethernet' | 'virtual' | 'tunnel' | 'other';
 
@@ -27,6 +55,7 @@ export interface Proxy {
   credential_key?: string;
   adapter_id?: string | null;
   upstream_proxy_id?: string | null;
+  dns_server_id?: string | null;
 }
 
 export type Target =
@@ -50,6 +79,7 @@ export interface AppEntry {
   target: Target;
   canvas?: [number, number];
   child_rules?: ChildRule[];
+  dns_server_id?: string | null;
 }
 
 export interface ChildProcessNode {
@@ -89,6 +119,7 @@ export interface Settings {
   minimize_to_tray?: boolean;
   health_check_interval_secs?: number;
   auto_check_updates?: boolean;
+  default_dns_id?: string | null;
   language: string;
   theme: string;
   test_url: string;
@@ -98,6 +129,8 @@ export interface Config {
   version: number;
   proxies: Proxy[];
   apps: AppEntry[];
+  dns_servers?: DnsServer[];
+  adapter_dns?: Record<string, string>;
   settings: Settings;
 }
 
@@ -175,6 +208,7 @@ export interface ProxyInput {
   password?: string | null;
   adapter_id?: string | null;
   upstream_proxy_id?: string | null;
+  dns_server_id?: string | null;
 }
 
 export type DeleteProxyMode = 'remove_edges' | 'block_apps';

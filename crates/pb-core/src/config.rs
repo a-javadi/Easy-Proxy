@@ -3,7 +3,9 @@
 //! Passwords are NEVER stored in `config.json`; only `credential_key` references
 //! into the OS credential store (Windows Credential Manager) are persisted.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
@@ -41,6 +43,12 @@ pub enum ConfigError {
     ProxyChainTooDeep { proxy_id: Uuid, max: usize },
     #[error("proxy {proxy_id} references missing upstream proxy {upstream_id}")]
     MissingUpstreamProxy { proxy_id: Uuid, upstream_id: Uuid },
+    #[error("invalid DNS server `{name}`: {reason}")]
+    InvalidDnsServer { name: String, reason: String },
+    #[error("{context} references missing DNS server {dns_id}")]
+    MissingDnsServer { context: String, dns_id: Uuid },
+    #[error("DNS bootstrap loop: DNS server {dns_id} routes via proxy {proxy_id}, whose hostname relies on that same DNS server")]
+    DnsBootstrapLoop { dns_id: Uuid, proxy_id: Uuid },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -50,6 +58,11 @@ pub struct Config {
     pub proxies: Vec<Proxy>,
     #[serde(default)]
     pub apps: Vec<AppEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_servers: Vec<DnsServer>,
+    /// Per-adapter DNS override (`adapter_guid -> DnsServer.id`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub adapter_dns: BTreeMap<String, Uuid>,
     #[serde(default)]
     pub settings: Settings,
 }
@@ -60,8 +73,55 @@ impl Default for Config {
             version: CONFIG_VERSION,
             proxies: Vec::new(),
             apps: Vec::new(),
+            dns_servers: Vec::new(),
+            adapter_dns: BTreeMap::new(),
             settings: Settings::default(),
         }
+    }
+}
+
+/// Transport protocol for a user-defined DNS server.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsKind {
+    Udp,
+    Tcp,
+    Doh,
+    Dot,
+}
+
+impl DnsKind {
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Udp | Self::Tcp => 53,
+            Self::Doh => 443,
+            Self::Dot => 853,
+        }
+    }
+}
+
+/// User-defined DNS server profile that can be routed via Direct, a Proxy/Chain, or an Adapter,
+/// and assigned to Adapters, Proxies, Apps (with direct resolvers), or as the System/Default DNS.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DnsServer {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: DnsKind,
+    /// IP literal (for UDP/TCP/DoT) or full `https://` URL (for DoH).
+    pub endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Optional TLS SNI hostname (for DoT when `endpoint` is an IP literal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_server_name: Option<String>,
+    /// How queries to this DNS server exit the PC (`Direct`, `Proxy`/chain, `Adapter`, or `Block`).
+    #[serde(default)]
+    pub route_via: Target,
+}
+
+impl DnsServer {
+    pub fn effective_port(&self) -> u16 {
+        self.port.unwrap_or_else(|| self.kind.default_port())
     }
 }
 
@@ -156,6 +216,9 @@ pub struct Proxy {
     /// to `target`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_proxy_id: Option<Uuid>,
+    /// Optional DNS server assigned to this proxy (used for bootstrap hostname lookup & proxy-scoped DNS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_server_id: Option<Uuid>,
 }
 
 impl Proxy {
@@ -194,6 +257,10 @@ pub struct AppEntry {
     pub canvas: Option<(f32, f32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub child_rules: Vec<ChildRule>,
+    /// Optional DNS server assigned to direct `UDP/53` & `TCP/53` queries sent by this app.
+    /// (Apps delegating lookups to Windows `Dnscache` / `svchost.exe` follow their adapter/default DNS.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_server_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -293,6 +360,9 @@ pub struct Settings {
     /// When `true`, Easy-Proxy silently checks GitHub Releases for updates after launch.
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    /// Optional fallback/default DNS server applied to unmatched direct DNS queries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_dns_id: Option<Uuid>,
 }
 
 impl Default for Settings {
@@ -315,6 +385,7 @@ impl Default for Settings {
             minimize_to_tray: true,
             health_check_interval_secs: default_health_check_interval_secs(),
             auto_check_updates: true,
+            default_dns_id: None,
         }
     }
 }
@@ -411,6 +482,115 @@ impl Config {
         }
         for proxy in &self.proxies {
             self.resolve_proxy_chain(proxy.id)?;
+        }
+
+        // Validate DNS servers, references, and bootstrap loop freedom.
+        let dns_ids: std::collections::HashSet<Uuid> =
+            self.dns_servers.iter().map(|d| d.id).collect();
+        for dns in &self.dns_servers {
+            let trimmed_name = dns.name.trim();
+            if trimmed_name.is_empty() || trimmed_name.len() > 120 {
+                return Err(ConfigError::InvalidDnsServer {
+                    name: dns.name.clone(),
+                    reason: "name must be between 1 and 120 characters".into(),
+                });
+            }
+            let ep = dns.endpoint.trim();
+            if ep.is_empty() || ep.chars().any(char::is_whitespace) {
+                return Err(ConfigError::InvalidDnsServer {
+                    name: dns.name.clone(),
+                    reason: "endpoint is required and cannot contain whitespace".into(),
+                });
+            }
+            if dns.port == Some(0) {
+                return Err(ConfigError::InvalidDnsServer {
+                    name: dns.name.clone(),
+                    reason: "port must be between 1 and 65535".into(),
+                });
+            }
+            match dns.kind {
+                DnsKind::Doh => {
+                    let Some(rest) = ep.strip_prefix("https://") else {
+                        return Err(ConfigError::InvalidDnsServer {
+                            name: dns.name.clone(),
+                            reason: "DoH endpoint must start with https://".into(),
+                        });
+                    };
+                    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+                    if authority.is_empty() {
+                        return Err(ConfigError::InvalidDnsServer {
+                            name: dns.name.clone(),
+                            reason: "DoH URL must include a host".into(),
+                        });
+                    }
+                }
+                DnsKind::Udp | DnsKind::Tcp => {
+                    if ep.trim_matches(['[', ']']).parse::<IpAddr>().is_err() {
+                        return Err(ConfigError::InvalidDnsServer {
+                            name: dns.name.clone(),
+                            reason: "UDP/TCP DNS endpoint must be an IPv4 or IPv6 address".into(),
+                        });
+                    }
+                }
+                DnsKind::Dot => {
+                    // Allow either IP literal or domain name for DoT.
+                    if ep.contains("://") {
+                        return Err(ConfigError::InvalidDnsServer {
+                            name: dns.name.clone(),
+                            reason: "DoT endpoint must be a host or IP without scheme".into(),
+                        });
+                    }
+                }
+            }
+            if let Target::Proxy(proxy_id) = dns.route_via {
+                if let Some(proxy) = self.proxies.iter().find(|p| p.id == proxy_id) {
+                    let host_clean = proxy.host.trim().trim_matches(['[', ']']);
+                    let is_ip_literal = host_clean.parse::<IpAddr>().is_ok();
+                    if !is_ip_literal && proxy.dns_server_id == Some(dns.id) {
+                        return Err(ConfigError::DnsBootstrapLoop {
+                            dns_id: dns.id,
+                            proxy_id,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(default_dns) = self.settings.default_dns_id {
+            if !dns_ids.contains(&default_dns) {
+                return Err(ConfigError::MissingDnsServer {
+                    context: "default_dns_id".into(),
+                    dns_id: default_dns,
+                });
+            }
+        }
+        for proxy in &self.proxies {
+            if let Some(dns_id) = proxy.dns_server_id {
+                if !dns_ids.contains(&dns_id) {
+                    return Err(ConfigError::MissingDnsServer {
+                        context: format!("proxy `{}`", proxy.name),
+                        dns_id,
+                    });
+                }
+            }
+        }
+        for app in &self.apps {
+            if let Some(dns_id) = app.dns_server_id {
+                if !dns_ids.contains(&dns_id) {
+                    return Err(ConfigError::MissingDnsServer {
+                        context: format!("app `{}`", app.display_name),
+                        dns_id,
+                    });
+                }
+            }
+        }
+        for (adapter_id, dns_id) in &self.adapter_dns {
+            if !dns_ids.contains(dns_id) {
+                return Err(ConfigError::MissingDnsServer {
+                    context: format!("adapter `{adapter_id}`"),
+                    dns_id: *dns_id,
+                });
+            }
         }
         Ok(())
     }
@@ -519,6 +699,7 @@ mod tests {
             credential_key: Some("approute:proxy:1".into()),
             adapter_id: Some("{D3DB9F36-DD5A-4602-9D3F-111111111111}".into()),
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -533,6 +714,7 @@ mod tests {
                 display_name: "Python".into(),
                 target: Target::Direct,
             }],
+            dns_server_id: None,
         });
 
         cfg.save_atomic(&path).unwrap();
@@ -603,6 +785,7 @@ mod tests {
                 credential_key: Some(format!("approute:proxy:secret-key-{i}")),
                 adapter_id: Some(format!("{{ADAPTER-{i}}}")),
                 upstream_proxy_id: None,
+                dns_server_id: None,
             });
         }
         let exported = cfg.export_sanitized();
@@ -644,6 +827,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         };
         assert!(mk("127.0.0.1").is_local_loopback());
         assert!(mk("localhost").is_local_loopback());
@@ -738,6 +922,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: upstream,
+            dns_server_id: None,
         };
 
         let id_a = Uuid::new_v4();
@@ -824,5 +1009,71 @@ mod tests {
         );
         let legacy: Proxy = serde_json::from_str(&legacy_json).unwrap();
         assert!(legacy.upstream_proxy_id.is_none());
+        assert!(legacy.dns_server_id.is_none());
+    }
+
+    #[test]
+    fn dns_server_validation_and_bootstrap_loop_detection_work() {
+        let dns_id = Uuid::new_v4();
+        let proxy_id = Uuid::new_v4();
+
+        // Valid DoH server routed via an IP-literal proxy.
+        let mut cfg = Config::default();
+        cfg.proxies.push(Proxy {
+            id: proxy_id,
+            name: "socks".into(),
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 1080,
+            username: None,
+            credential_key: None,
+            adapter_id: None,
+            upstream_proxy_id: None,
+            dns_server_id: Some(dns_id),
+        });
+        cfg.dns_servers.push(DnsServer {
+            id: dns_id,
+            name: "Cloudflare DoH".into(),
+            kind: DnsKind::Doh,
+            endpoint: "https://cloudflare-dns.com/dns-query".into(),
+            port: None,
+            tls_server_name: None,
+            route_via: Target::Proxy(proxy_id),
+        });
+        cfg.adapter_dns.insert("{WIFI}".into(), dns_id);
+        cfg.settings.default_dns_id = Some(dns_id);
+        cfg.validate().unwrap();
+
+        // Bootstrap loop: proxy uses a domain hostname AND points to dns_id, which routes via proxy_id.
+        cfg.proxies[0].host = "proxy.example.com".into();
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::DnsBootstrapLoop { .. })
+        ));
+
+        // Fix loop and verify DoH rejects non-https URL.
+        cfg.proxies[0].dns_server_id = None;
+        cfg.dns_servers[0].endpoint = "http://1.1.1.1/dns-query".into();
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::InvalidDnsServer { .. })
+        ));
+
+        // Fix DoH, verify dangling adapter_dns fails.
+        cfg.dns_servers[0].endpoint = "https://1.1.1.1/dns-query".into();
+        cfg.adapter_dns.insert("{LAN}".into(), Uuid::new_v4());
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::MissingDnsServer { .. })
+        ));
+
+        // UDP endpoint rejects domain name.
+        cfg.adapter_dns.clear();
+        cfg.dns_servers[0].kind = DnsKind::Udp;
+        cfg.dns_servers[0].endpoint = "dns.google".into();
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::InvalidDnsServer { .. })
+        ));
     }
 }

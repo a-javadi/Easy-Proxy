@@ -361,6 +361,9 @@ async fn run_engine(
                 Ok(Event::ProxyHealth { id, health }) => {
                     info!(proxy_id = %id, ok = health.ok, latency_ms = ?health.latency_ms, "PROXY HEALTH");
                 }
+                Ok(Event::DnsHealth { id, health }) => {
+                    info!(dns_id = %id, ok = health.ok, latency_ms = ?health.latency_ms, "DNS HEALTH");
+                }
                 Ok(Event::Stats(_)) | Ok(Event::UpdateProgress(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     warn!(dropped = n, "event logger lagged");
@@ -544,6 +547,7 @@ async fn bench_relay_throughput(megabytes: usize) -> Result<()> {
         credential_key: None,
         adapter_id: None,
         upstream_proxy_id: None,
+        dns_server_id: None,
     });
     cfg.apps.push(AppEntry {
         id: Uuid::new_v4(),
@@ -553,6 +557,7 @@ async fn bench_relay_throughput(megabytes: usize) -> Result<()> {
         target: Target::Proxy(proxy_id),
         canvas: None,
         child_rules: Vec::new(),
+        dns_server_id: None,
     });
 
     let mock = Arc::new(MockInterceptor::new());
@@ -613,6 +618,7 @@ fn bench_rule_engine(iterations: u64) -> Result<()> {
         credential_key: None,
         adapter_id: None,
         upstream_proxy_id: None,
+        dns_server_id: None,
     });
     cfg.proxies.push(Proxy {
         id: p2,
@@ -624,6 +630,7 @@ fn bench_rule_engine(iterations: u64) -> Result<()> {
         credential_key: None,
         adapter_id: None,
         upstream_proxy_id: None,
+        dns_server_id: None,
     });
     cfg.apps.push(AppEntry {
         id: app_id,
@@ -638,6 +645,7 @@ fn bench_rule_engine(iterations: u64) -> Result<()> {
             display_name: "Python".into(),
             target: Target::Proxy(p2),
         }],
+        dns_server_id: None,
     });
 
     let tracker = Arc::new(ProcessTracker::new());

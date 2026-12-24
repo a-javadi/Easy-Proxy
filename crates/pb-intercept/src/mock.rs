@@ -192,6 +192,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_dead,
@@ -203,6 +204,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -212,6 +214,7 @@ mod tests {
             target: Target::Proxy(p_good),
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -221,6 +224,7 @@ mod tests {
             target: Target::Proxy(p_dead),
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -230,6 +234,7 @@ mod tests {
             target: Target::Block,
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
 
         let mock = Arc::new(MockInterceptor::new());
@@ -342,6 +347,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.settings.default_target = Target::Proxy(p_default);
         cfg.apps.push(AppEntry {
@@ -352,6 +358,7 @@ mod tests {
             target: Target::Direct,
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
 
         let mock = Arc::new(MockInterceptor::new());

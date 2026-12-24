@@ -556,6 +556,51 @@ impl AppState {
         self.test_proxy_local(&cfg, id).await
     }
 
+    /// Tests one configured DNS server (via the connected service or locally) and returns its health.
+    pub async fn test_dns_server(&self, id: Uuid) -> pb_core::DnsHealth {
+        let cfg = self.current_config();
+
+        #[cfg(windows)]
+        if let Some((conn_id, client, _mode)) = self.active_pipe() {
+            let creds = self.collect_credentials_map(&cfg);
+            match client.test_dns_server((*cfg).clone(), creds, id).await {
+                Ok(health) => return health,
+                Err(err) if is_disconnect_client_error(&err) => {
+                    self.handle_service_disconnected(conn_id);
+                }
+                Err(err) => {
+                    return pb_core::DnsHealth {
+                        ok: false,
+                        latency_ms: None,
+                        resolved_ip: None,
+                        error: Some(err.to_string()),
+                        checked_at: Utc::now(),
+                    };
+                }
+            }
+        }
+
+        match cfg.dns_servers.iter().find(|d| d.id == id) {
+            Some(server) => {
+                pb_relay::test_dns_server(
+                    server,
+                    "example.com",
+                    &cfg,
+                    self.credentials.as_ref(),
+                    LOCAL_HEALTH_TIMEOUT,
+                )
+                .await
+            }
+            None => pb_core::DnsHealth {
+                ok: false,
+                latency_ms: None,
+                resolved_ip: None,
+                error: Some(format!("DNS server {id} not found")),
+                checked_at: Utc::now(),
+            },
+        }
+    }
+
     async fn test_proxy_local(&self, cfg: &Config, id: Uuid) -> ProxyHealth {
         if !cfg.proxies.iter().any(|p| p.id == id) {
             return ProxyHealth {
@@ -1432,6 +1477,7 @@ mod tests {
                 credential_key: None,
                 adapter_id: None,
                 upstream_proxy_id: None,
+                dns_server_id: None,
             });
         }
 

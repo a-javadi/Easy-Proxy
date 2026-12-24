@@ -1,6 +1,7 @@
 //! Privileged Easy-Proxy Windows service, elevated helper, and DACL-secured Named Pipe IPC.
 
 pub mod credentials;
+pub mod dns_win;
 pub mod logging;
 pub mod pipe;
 pub mod protocol;

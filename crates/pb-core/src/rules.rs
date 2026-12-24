@@ -308,6 +308,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p2,
@@ -319,6 +320,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_a,
@@ -328,6 +330,7 @@ mod tests {
             target: Target::Proxy(p1),
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_b,
@@ -337,6 +340,7 @@ mod tests {
             target: Target::Block,
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
         cfg.settings.bypass_cidrs = vec!["198.51.100.0/24".into()];
 
@@ -439,6 +443,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_override,
@@ -450,6 +455,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.settings.default_target = Target::Proxy(p_default);
 
@@ -461,6 +467,7 @@ mod tests {
             target: Target::Direct,
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_proxy2,
@@ -470,6 +477,7 @@ mod tests {
             target: Target::Proxy(p_override),
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_block,
@@ -479,6 +487,7 @@ mod tests {
             target: Target::Block,
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
 
         let tracker = Arc::new(ProcessTracker::new());
@@ -595,6 +604,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_alt,
@@ -606,6 +616,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.settings.default_target = Target::Proxy(p_global);
         cfg.settings.bypass_cidrs = vec!["198.51.100.0/24".into()];
@@ -631,6 +642,7 @@ mod tests {
                     target: Target::Proxy(p_alt),
                 },
             ],
+            dns_server_id: None,
         });
 
         let tracker = Arc::new(ProcessTracker::new());
@@ -750,6 +762,7 @@ mod tests {
                 display_name: "Updater".into(),
                 target: Target::Direct,
             }],
+            dns_server_id: None,
         });
 
         let tracker = Arc::new(ProcessTracker::new());

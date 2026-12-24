@@ -409,6 +409,7 @@ pub async fn add_proxy(
         credential_key,
         adapter_id,
         upstream_proxy_id,
+        dns_server_id: None,
     };
 
     let cfg = state
@@ -506,7 +507,12 @@ fn apply_delete_proxy(c: &mut Config, id: Uuid, mode: DeleteProxyMode) -> Option
         }
     }
     if c.settings.default_target == Target::Proxy(id) {
-        c.settings.default_target = replacement;
+        c.settings.default_target = replacement.clone();
+    }
+    for dns in &mut c.dns_servers {
+        if dns.route_via == Target::Proxy(id) {
+            dns.route_via = replacement.clone();
+        }
     }
     removed_cred_key
 }
@@ -668,6 +674,7 @@ pub async fn test_proxy_draft(
         credential_key: None,
         adapter_id,
         upstream_proxy_id: input.upstream_proxy_id,
+        dns_server_id: None,
     };
 
     state
@@ -728,6 +735,7 @@ pub async fn add_apps(
                         target: Target::Direct,
                         canvas: Some((40.0, 176.0 + idx * 116.0)),
                         child_rules: Vec::new(),
+                        dns_server_id: None,
                     });
                 }
             }
@@ -1117,6 +1125,11 @@ fn map_config_error(err: ConfigError) -> CommandError {
         | ConfigError::MissingUpstreamProxy { .. } => {
             CommandError::new("INVALID_PROXY_CHAIN", err.to_string())
         }
+        ConfigError::InvalidDnsServer { .. }
+        | ConfigError::MissingDnsServer { .. }
+        | ConfigError::DnsBootstrapLoop { .. } => {
+            CommandError::new("INVALID_DNS_CONFIG", err.to_string())
+        }
         ConfigError::Parse(_) => CommandError::new("INVALID_CONFIG_FILE", err.to_string()),
         ConfigError::Read { .. } | ConfigError::Write { .. } => {
             CommandError::new("CONFIG_IMPORT_FAILED", err.to_string())
@@ -1393,6 +1406,220 @@ pub(crate) fn launch_elevated_with_args(
     ))
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct DnsServerInput {
+    pub name: String,
+    pub kind: pb_core::DnsKind,
+    pub endpoint: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub tls_server_name: Option<String>,
+    #[serde(default)]
+    pub route_via: Target,
+}
+
+#[tauri::command]
+pub async fn add_dns_server(
+    state: State<'_, Arc<AppState>>,
+    input: DnsServerInput,
+) -> Result<Config, CommandError> {
+    let server = pb_core::DnsServer {
+        id: Uuid::new_v4(),
+        name: input.name.trim().to_string(),
+        kind: input.kind,
+        endpoint: input.endpoint.trim().to_string(),
+        port: input.port.filter(|&p| p > 0),
+        tls_server_name: input
+            .tls_server_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        route_via: input.route_via,
+    };
+    let id = server.id;
+    let cfg = state
+        .update_config(|c| {
+            c.dns_servers.push(server);
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    info!(dns_id = %id, "added DNS server");
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn update_dns_server(
+    state: State<'_, Arc<AppState>>,
+    id: Uuid,
+    input: DnsServerInput,
+) -> Result<Config, CommandError> {
+    let cfg = state
+        .update_config(|c| {
+            let Some(existing) = c.dns_servers.iter_mut().find(|d| d.id == id) else {
+                anyhow::bail!("DNS server {id} not found");
+            };
+            existing.name = input.name.trim().to_string();
+            existing.kind = input.kind;
+            existing.endpoint = input.endpoint.trim().to_string();
+            existing.port = input.port.filter(|&p| p > 0);
+            existing.tls_server_name = input
+                .tls_server_name
+                .clone()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            existing.route_via = input.route_via.clone();
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    info!(dns_id = %id, "updated DNS server");
+    Ok(cfg)
+}
+
+fn apply_delete_dns_server(c: &mut Config, id: Uuid) {
+    c.dns_servers.retain(|d| d.id != id);
+    if c.settings.default_dns_id == Some(id) {
+        c.settings.default_dns_id = None;
+    }
+    for proxy in &mut c.proxies {
+        if proxy.dns_server_id == Some(id) {
+            proxy.dns_server_id = None;
+        }
+    }
+    for app in &mut c.apps {
+        if app.dns_server_id == Some(id) {
+            app.dns_server_id = None;
+        }
+    }
+    c.adapter_dns.retain(|_, v| *v != id);
+}
+
+#[tauri::command]
+pub async fn delete_dns_server(
+    state: State<'_, Arc<AppState>>,
+    id: Uuid,
+) -> Result<Config, CommandError> {
+    let cfg = state
+        .update_config(|c| {
+            apply_delete_dns_server(c, id);
+            Ok(())
+        })
+        .await?;
+    info!(dns_id = %id, "deleted DNS server");
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn set_dns_route_via(
+    state: State<'_, Arc<AppState>>,
+    dns_id: Uuid,
+    route_via: Target,
+) -> Result<Config, CommandError> {
+    let cfg = state
+        .update_config(|c| {
+            let Some(existing) = c.dns_servers.iter_mut().find(|d| d.id == dns_id) else {
+                anyhow::bail!("DNS server {dns_id} not found");
+            };
+            existing.route_via = route_via.clone();
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn set_default_dns(
+    state: State<'_, Arc<AppState>>,
+    dns_id: Option<Uuid>,
+) -> Result<Config, CommandError> {
+    let cfg = state
+        .update_config(|c| {
+            c.settings.default_dns_id = dns_id;
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn set_proxy_dns(
+    state: State<'_, Arc<AppState>>,
+    proxy_id: Uuid,
+    dns_id: Option<Uuid>,
+) -> Result<Config, CommandError> {
+    let cfg = state
+        .update_config(|c| {
+            let Some(p) = c.proxies.iter_mut().find(|p| p.id == proxy_id) else {
+                anyhow::bail!("proxy {proxy_id} not found");
+            };
+            p.dns_server_id = dns_id;
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn set_app_dns(
+    state: State<'_, Arc<AppState>>,
+    app_id: Uuid,
+    dns_id: Option<Uuid>,
+) -> Result<Config, CommandError> {
+    let cfg = state
+        .update_config(|c| {
+            let Some(app) = c.apps.iter_mut().find(|a| a.id == app_id) else {
+                anyhow::bail!("app {app_id} not found");
+            };
+            app.dns_server_id = dns_id;
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn set_adapter_dns(
+    state: State<'_, Arc<AppState>>,
+    adapter_id: String,
+    dns_id: Option<Uuid>,
+) -> Result<Config, CommandError> {
+    let trimmed = adapter_id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(CommandError::new(
+            "INVALID_ADAPTER",
+            "Adapter ID cannot be empty.",
+        ));
+    }
+    let cfg = state
+        .update_config(|c| {
+            match dns_id {
+                Some(id) => {
+                    c.adapter_dns.insert(trimmed.clone(), id);
+                }
+                None => {
+                    c.adapter_dns.remove(&trimmed);
+                }
+            }
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn test_dns_server(
+    state: State<'_, Arc<AppState>>,
+    id: Uuid,
+) -> Result<pb_core::DnsHealth, CommandError> {
+    Ok(state.test_dns_server(id).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1447,6 +1674,7 @@ mod tests {
             credential_key: Some("cred:p1".into()),
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: Uuid::new_v4(),
@@ -1456,6 +1684,7 @@ mod tests {
             target: Target::Proxy(p1),
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
 
         assert!(apply_set_default_target(&mut cfg, Target::Proxy(missing)).is_err());
@@ -1486,6 +1715,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p2,
@@ -1497,6 +1727,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.apps.push(AppEntry {
             id: app_id,
@@ -1506,6 +1737,7 @@ mod tests {
             target: Target::Proxy(p1),
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         });
 
         // Path validation accepts full path, UNC path, and basename, rejecting invalid/relative/non-exe paths
@@ -1627,6 +1859,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
 
         assert!(validate_target_proxy(&cfg, &Target::Adapter("   ".into())).is_err());
@@ -1663,6 +1896,7 @@ mod tests {
                 credential_key: None,
                 adapter_id: adapter,
                 upstream_proxy_id: None,
+                dns_server_id: None,
             });
         }
 

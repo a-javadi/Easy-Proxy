@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use pb_core::{AppChildGroup, Config, EngineStatus, Event, Proxy, ProxyHealth};
+use pb_core::{AppChildGroup, Config, DnsHealth, EngineStatus, Event, Proxy, ProxyHealth};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
@@ -122,6 +122,11 @@ pub enum RpcMethod {
         password: Option<String>,
         test_url: String,
     },
+    TestDnsServer {
+        config: Config,
+        credentials: HashMap<String, String>,
+        id: Uuid,
+    },
     GetChildrenTree {
         config: Config,
     },
@@ -201,6 +206,17 @@ impl fmt::Debug for RpcMethod {
                 .field("password", &"<redacted>")
                 .field("test_url", test_url)
                 .finish(),
+            Self::TestDnsServer {
+                config,
+                credentials,
+                id,
+            } => f
+                .debug_struct("TestDnsServer")
+                .field("dns_id", id)
+                .field("dns_servers", &config.dns_servers.len())
+                .field("credentials_count", &credentials.len())
+                .field("credentials", &"<redacted>")
+                .finish(),
             Self::GetChildrenTree { config } => f
                 .debug_struct("GetChildrenTree")
                 .field("apps", &config.apps.len())
@@ -235,6 +251,7 @@ pub enum RpcValue {
     Status(EngineStatus),
     ProxyHealth(ProxyHealth),
     ProxyHealthMap(HashMap<Uuid, ProxyHealth>),
+    DnsHealth(DnsHealth),
     ChildrenTree(Vec<AppChildGroup>),
     UpdateInfo(UpdateInfo),
     UpdateInstall(UpdateInstallResult),
@@ -382,6 +399,7 @@ mod tests {
             credential_key: Some("proxy:secret-key".into()),
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         };
 
         let mut cfg = Config::default();

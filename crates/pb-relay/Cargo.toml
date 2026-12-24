@@ -10,14 +10,20 @@ anyhow.workspace = true
 arc-swap.workspace = true
 chrono.workspace = true
 dashmap.workspace = true
+native-tls = "0.2"
 pb-core = { path = "../pb-core" }
 pb-procinfo = { path = "../pb-procinfo" }
 pb-proxy = { path = "../pb-proxy" }
 socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-native-tls = "0.3"
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

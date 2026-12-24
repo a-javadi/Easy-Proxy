@@ -31,8 +31,9 @@ use pb_procinfo::{lookup_tcp_pid, ProcessMonitor};
 use tracing::{debug, info, warn};
 
 use crate::packet::{
-    build_rst_from_syn, packet_wire_len, parse_ip_tcp, parse_ip_udp, rewrite_client_to_relay,
-    rewrite_relay_to_client, IpTcpMeta, IPPROTO_TCP, IPPROTO_UDP,
+    build_rst_from_syn, build_udp_response_packet, extract_udp_payload, packet_wire_len,
+    parse_ip_tcp, parse_ip_udp, rewrite_client_to_relay, rewrite_relay_to_client, IpTcpMeta,
+    IPPROTO_TCP, IPPROTO_UDP,
 };
 use crate::pending::{PendingSynQueue, SocketPidKey};
 use watchdog::{WatchdogHandle, WatchdogState};
@@ -64,11 +65,18 @@ impl Default for WinDivertConfig {
     }
 }
 
+/// Callback invoked asynchronously on outbound `UDP/53` DNS queries matching a configured
+/// `app.dns_server_id` or `settings.default_dns_id`. Call `reply(wire_response)` to inject the
+/// synthesized response packet back inbound to the originating app on the exact original interface.
+pub type DnsPacketHandler =
+    Arc<dyn Fn(uuid::Uuid, Vec<u8>, Box<dyn FnOnce(Vec<u8>) + Send>) + Send + Sync>;
+
 pub struct WinDivertInterceptor {
     wd_cfg: WinDivertConfig,
     live_config: Arc<ArcSwap<Config>>,
     tracker: Arc<ProcessTracker>,
     monitor: Option<Arc<ProcessMonitor>>,
+    dns_handler: Option<DnsPacketHandler>,
 }
 
 impl WinDivertInterceptor {
@@ -83,7 +91,14 @@ impl WinDivertInterceptor {
             live_config,
             tracker,
             monitor,
+            dns_handler: None,
         }
+    }
+
+    /// Attaches a non-blocking DNS packet forwarder callback for direct `UDP/53` interception.
+    pub fn with_dns_handler(mut self, handler: DnsPacketHandler) -> Self {
+        self.dns_handler = Some(handler);
+        self
     }
 }
 
@@ -112,6 +127,7 @@ struct Shared {
     monitor: Option<Arc<ProcessMonitor>>,
     pid_map: DashMap<SocketPidKey, (u32, Instant)>,
     adapter_cache: Mutex<Option<(Instant, Vec<NetworkAdapterInfo>)>>,
+    dns_handler: Option<DnsPacketHandler>,
     /// Stores the original client `(IfIdx, SubIfIdx)` per `flow.id` so reflected `Relay -> App`
     /// packets are always injected inbound on the exact interface owning `C_ip` (fixes Windows
     /// Strong Host Model drops on multi-homed machines or when a TUN VPN has an equal-metric route).
@@ -179,7 +195,17 @@ impl Interceptor for WinDivertInterceptor {
         )?;
 
         // Open SOCKET layer first so CONNECT events are observed before NETWORK diverts SYNs.
-        let sock_filter = "event == CONNECT and !loopback and (tcp or (udp and remotePort == 443))";
+        let (sock_filter, net_filter) = if self.dns_handler.is_some() {
+            (
+                "event == CONNECT and !loopback and (tcp or (udp and (remotePort == 443 or remotePort == 53)))",
+                "outbound and !loopback and (tcp or (udp and (udp.DstPort == 443 or udp.DstPort == 53)))",
+            )
+        } else {
+            (
+                "event == CONNECT and !loopback and (tcp or (udp and remotePort == 443))",
+                "outbound and !loopback and (tcp or (udp and udp.DstPort == 443))",
+            )
+        };
         let sock_handle = Arc::new(
             wd_lib
                 .open(
@@ -191,7 +217,6 @@ impl Interceptor for WinDivertInterceptor {
                 .context("failed to open WinDivert SOCKET handle")?,
         );
 
-        let net_filter = "outbound and !loopback and (tcp or (udp and udp.DstPort == 443))";
         let net_handle = Arc::new(
             wd_lib
                 .open(net_filter, WINDIVERT_LAYER_NETWORK, 0, 0)
@@ -232,6 +257,7 @@ impl Interceptor for WinDivertInterceptor {
             monitor: self.monitor.clone(),
             pid_map: DashMap::new(),
             adapter_cache: Mutex::new(None),
+            dns_handler: self.dns_handler.clone(),
             flow_ifidx: DashMap::new(),
             pending_syns: PendingSynQueue::new(PENDING_SYN_CAP, PENDING_SYN_TIMEOUT),
             stop_flag: AtomicBool::new(false),
@@ -588,7 +614,14 @@ fn packet_needs_handling(shared: &Shared, pkt: &[u8]) -> bool {
         return meta.is_syn_only();
     }
     if let Some(udp) = parse_ip_udp(pkt) {
-        return udp.dst_port == 443 && shared.live_config.load().settings.block_quic_for_proxied;
+        if udp.dst_port == 443 && shared.live_config.load().settings.block_quic_for_proxied {
+            return true;
+        }
+        if udp.dst_port == 53 && shared.dns_handler.is_some() {
+            let cfg = shared.live_config.load();
+            return cfg.settings.default_dns_id.is_some()
+                || cfg.apps.iter().any(|a| a.dns_server_id.is_some());
+        }
     }
     false
 }
@@ -600,8 +633,51 @@ fn process_outbound_packet(
 ) -> PacketOutcome {
     // 1. Handle TCP (IPv4 & IPv6) first since TCP dominates filtered traffic.
     let Some(meta) = parse_ip_tcp(pkt) else {
-        // 2. Handle UDP/443 (QUIC blocking for proxied/blocked apps)
+        // 2. Handle UDP/443 (QUIC blocking) and UDP/53 (direct DNS interception)
         if let Some(udp) = parse_ip_udp(pkt) {
+            if udp.dst_port == 53 {
+                if let Some(ref dns_handler) = shared.dns_handler {
+                    let key = SocketPidKey {
+                        local_port: udp.src_port,
+                        remote_ip: udp.dst_ip,
+                        remote_port: 53,
+                        proto: IPPROTO_UDP,
+                    };
+                    let pid = shared.pid_map.get(&key).map(|e| e.value().0);
+                    // Never intercept Easy-Proxy's own outbound DNS lookups (prevents loops).
+                    if pid != Some(std::process::id()) {
+                        let cfg = shared.live_config.load();
+                        let app_dns_id = pid
+                            .and_then(|p| shared.tracker.lookup_match(p))
+                            .and_then(|(app_id, _)| app_id)
+                            .and_then(|id| cfg.apps.iter().find(|a| a.id == id))
+                            .and_then(|a| a.dns_server_id);
+                        if let Some(dns_id) = app_dns_id.or(cfg.settings.default_dns_id) {
+                            if let Some((query_meta, payload)) = extract_udp_payload(pkt) {
+                                let query_bytes = payload.to_vec();
+                                let mut reply_addr = *addr;
+                                let wd_lib = Arc::clone(&shared.wd_lib);
+                                let net_handle = Arc::clone(&shared.net_handle);
+                                let stop_flag = &shared.stop_flag;
+                                let _ = stop_flag;
+                                let reply_fn: Box<dyn FnOnce(Vec<u8>) + Send> =
+                                    Box::new(move |resp_payload: Vec<u8>| {
+                                        if let Some(mut resp_pkt) =
+                                            build_udp_response_packet(&query_meta, &resp_payload)
+                                        {
+                                            reply_addr.set_outbound(false);
+                                            reply_addr.set_checksum_flags(false, false, false);
+                                            wd_lib.calc_checksums(&mut resp_pkt, &mut reply_addr);
+                                            let _ = net_handle.send_one(&resp_pkt, &reply_addr);
+                                        }
+                                    });
+                                dns_handler(dns_id, query_bytes, reply_fn);
+                                return PacketOutcome::DropOrParked;
+                            }
+                        }
+                    }
+                }
+            }
             if udp.dst_port == 443 && shared.live_config.load().settings.block_quic_for_proxied {
                 let key = SocketPidKey {
                     local_port: udp.src_port,

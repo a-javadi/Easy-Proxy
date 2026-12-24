@@ -50,6 +50,12 @@ fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>, tray: Arc<Tra
                                 "health": health,
                             }));
                         }
+                        Ok(Event::DnsHealth { id, health }) => {
+                            let _ = app.emit("easy-proxy://dns-health", serde_json::json!({
+                                "id": id,
+                                "health": health,
+                            }));
+                        }
                         Ok(Event::UpdateProgress(progress)) => {
                             let _ = app.emit("easy-proxy://update-progress", progress);
                         }
@@ -163,6 +169,15 @@ fn main() {
             commands::set_default_target,
             commands::set_proxy_adapter,
             commands::set_proxy_upstream,
+            commands::add_dns_server,
+            commands::update_dns_server,
+            commands::delete_dns_server,
+            commands::set_dns_route_via,
+            commands::set_default_dns,
+            commands::set_proxy_dns,
+            commands::set_app_dns,
+            commands::set_adapter_dns,
+            commands::test_dns_server,
             commands::list_network_adapters,
             commands::set_app_children,
             commands::get_app_children_tree,

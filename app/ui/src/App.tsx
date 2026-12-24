@@ -7,13 +7,14 @@ import { Banners } from './components/Banners';
 import { CanvasView } from './components/CanvasView';
 import { ConnectionsDrawer } from './components/ConnectionsDrawer';
 import { DeleteProxyDialog } from './components/DeleteProxyDialog';
+import { DnsDialog } from './components/DnsDialog';
 import { ListView } from './components/ListView';
 import { Modal } from './components/Modal';
 import { ProxyDialog } from './components/ProxyDialog';
 import { SettingsDialog } from './components/SettingsDialog';
 import { TopBar } from './components/TopBar';
 import { useAppStore } from './store/useAppStore';
-import type { Proxy } from './types';
+import type { DnsServer, Proxy } from './types';
 
 export function App() {
   const { t } = useTranslation();
@@ -28,6 +29,8 @@ export function App() {
   const [proxyDialogOpen, setProxyDialogOpen] = useState(false);
   const [editingProxy, setEditingProxy] = useState<Proxy | null>(null);
   const [deletingProxy, setDeletingProxy] = useState<Proxy | null>(null);
+  const [dnsDialogOpen, setDnsDialogOpen] = useState(false);
+  const [editingDns, setEditingDns] = useState<DnsServer | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
   const [childModalAppId, setChildModalAppId] = useState<string | null>(null);
@@ -99,6 +102,16 @@ export function App() {
     setDeletingProxy(proxy);
   }, []);
 
+  const handleOpenAddDns = useCallback(() => {
+    setEditingDns(null);
+    setDnsDialogOpen(true);
+  }, []);
+
+  const handleEditDns = useCallback((dns: DnsServer) => {
+    setEditingDns(dns);
+    setDnsDialogOpen(true);
+  }, []);
+
   if (!initialized) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
@@ -122,6 +135,8 @@ export function App() {
           onEditProxy={handleEditProxy}
           onDeleteProxy={handleDeleteProxy}
           onOpenChildren={handleOpenChildrenModal}
+          onOpenAddDns={handleOpenAddDns}
+          onEditDns={handleEditDns}
         />
       ) : (
         <ListView
@@ -131,6 +146,8 @@ export function App() {
           onOpenAddProxy={handleOpenAddProxy}
           onEditProxy={handleEditProxy}
           onDeleteProxy={handleDeleteProxy}
+          onOpenAddDns={handleOpenAddDns}
+          onEditDns={handleEditDns}
         />
       )}
 
@@ -150,6 +167,15 @@ export function App() {
       />
 
       <DeleteProxyDialog proxy={deletingProxy} onClose={() => setDeletingProxy(null)} />
+
+      <DnsDialog
+        open={dnsDialogOpen}
+        editingDns={editingDns}
+        onClose={() => {
+          setDnsDialogOpen(false);
+          setEditingDns(null);
+        }}
+      />
 
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 

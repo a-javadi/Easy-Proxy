@@ -781,6 +781,7 @@ mod tests {
             target: Target::Direct,
             canvas: None,
             child_rules: Vec::new(),
+            dns_server_id: None,
         }
     }
 
@@ -874,6 +875,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.apps.push(codex.clone());
 
@@ -1004,6 +1006,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.proxies.push(Proxy {
             id: p_global,
@@ -1015,6 +1018,7 @@ mod tests {
             credential_key: None,
             adapter_id: None,
             upstream_proxy_id: None,
+            dns_server_id: None,
         });
         cfg.apps.push(codex.clone());
         cfg.apps.push(git_global.clone());

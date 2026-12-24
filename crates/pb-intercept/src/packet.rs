@@ -81,6 +81,106 @@ pub fn packet_wire_len(buf: &[u8]) -> Option<usize> {
     }
 }
 
+/// Parses an IPv4 or IPv6 UDP packet and returns `(metadata, udp_payload_slice)`.
+pub fn extract_udp_payload(pkt: &[u8]) -> Option<(IpUdpMeta, &[u8])> {
+    let meta = parse_ip_udp(pkt)?;
+    let (ip_hdr_len, total_len) = match pkt[0] >> 4 {
+        4 => {
+            let ihl = usize::from(pkt[0] & 0x0F) * 4;
+            let total = usize::from(u16::from_be_bytes([pkt[2], pkt[3]]));
+            (ihl, total)
+        }
+        6 => {
+            let payload_len = usize::from(u16::from_be_bytes([pkt[4], pkt[5]]));
+            (40, 40usize.checked_add(payload_len)?)
+        }
+        _ => return None,
+    };
+    let udp_len = usize::from(u16::from_be_bytes([
+        pkt[ip_hdr_len + 4],
+        pkt[ip_hdr_len + 5],
+    ]));
+    if udp_len < 8 {
+        return None;
+    }
+    let payload_start = ip_hdr_len.checked_add(8)?;
+    let payload_end = ip_hdr_len.checked_add(udp_len)?.min(total_len);
+    if payload_start > payload_end || payload_end > pkt.len() {
+        return None;
+    }
+    Some((meta, &pkt[payload_start..payload_end]))
+}
+
+/// Builds a complete inbound IPv4 or IPv6 UDP response packet swapping `src <-> dst` from `query_meta`,
+/// computing valid IPv4 header checksum and RFC 1071 UDP checksums for both address families.
+pub fn build_udp_response_packet(query_meta: &IpUdpMeta, payload: &[u8]) -> Option<Vec<u8>> {
+    let udp_len = u16::try_from(8usize.checked_add(payload.len())?).ok()?;
+    match (query_meta.src_ip, query_meta.dst_ip) {
+        (IpAddr::V4(client_ip), IpAddr::V4(server_ip)) => {
+            let total_len = u16::try_from(20usize.checked_add(usize::from(udp_len))?).ok()?;
+            let mut pkt = vec![0u8; usize::from(total_len)];
+            pkt[0] = 0x45;
+            pkt[2..4].copy_from_slice(&total_len.to_be_bytes());
+            pkt[8] = 64;
+            pkt[9] = IPPROTO_UDP;
+            // Response goes server -> client
+            pkt[12..16].copy_from_slice(&server_ip.octets());
+            pkt[16..20].copy_from_slice(&client_ip.octets());
+            pkt[20..22].copy_from_slice(&query_meta.dst_port.to_be_bytes());
+            pkt[22..24].copy_from_slice(&query_meta.src_port.to_be_bytes());
+            pkt[24..26].copy_from_slice(&udp_len.to_be_bytes());
+            pkt[28..].copy_from_slice(payload);
+
+            let ip_cksum = ones_complement_checksum(&pkt[..20], 0);
+            pkt[10..12].copy_from_slice(&ip_cksum.to_be_bytes());
+
+            let mut pseudo = [0u8; 12];
+            pseudo[0..4].copy_from_slice(&pkt[12..16]);
+            pseudo[4..8].copy_from_slice(&pkt[16..20]);
+            pseudo[9] = IPPROTO_UDP;
+            pseudo[10..12].copy_from_slice(&udp_len.to_be_bytes());
+            let mut sum = 0u64;
+            for chunk in pseudo.chunks(2) {
+                sum += u64::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+            }
+            let udp_cksum = ones_complement_checksum(&pkt[20..], sum);
+            // Per RFC 768, checksum 0x0000 in IPv4 UDP is transmitted as 0xFFFF.
+            let final_cksum = if udp_cksum == 0 { 0xFFFF } else { udp_cksum };
+            pkt[26..28].copy_from_slice(&final_cksum.to_be_bytes());
+            Some(pkt)
+        }
+        (IpAddr::V6(client_ip), IpAddr::V6(server_ip)) => {
+            let total_len = 40usize.checked_add(usize::from(udp_len))?;
+            let mut pkt = vec![0u8; total_len];
+            pkt[0] = 0x60;
+            pkt[4..6].copy_from_slice(&udp_len.to_be_bytes());
+            pkt[6] = IPPROTO_UDP;
+            pkt[7] = 64;
+            pkt[8..24].copy_from_slice(&server_ip.octets());
+            pkt[24..40].copy_from_slice(&client_ip.octets());
+            pkt[40..42].copy_from_slice(&query_meta.dst_port.to_be_bytes());
+            pkt[42..44].copy_from_slice(&query_meta.src_port.to_be_bytes());
+            pkt[44..46].copy_from_slice(&udp_len.to_be_bytes());
+            pkt[48..].copy_from_slice(payload);
+
+            let mut pseudo = [0u8; 40];
+            pseudo[0..16].copy_from_slice(&pkt[8..24]);
+            pseudo[16..32].copy_from_slice(&pkt[24..40]);
+            pseudo[32..36].copy_from_slice(&(u32::from(udp_len)).to_be_bytes());
+            pseudo[39] = IPPROTO_UDP;
+            let mut sum = 0u64;
+            for chunk in pseudo.chunks(2) {
+                sum += u64::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+            }
+            let udp_cksum = ones_complement_checksum(&pkt[40..], sum);
+            let final_cksum = if udp_cksum == 0 { 0xFFFF } else { udp_cksum };
+            pkt[46..48].copy_from_slice(&final_cksum.to_be_bytes());
+            Some(pkt)
+        }
+        _ => None,
+    }
+}
+
 /// Parses an IPv4 or IPv6 UDP packet header without heap allocation.
 pub fn parse_ip_udp(pkt: &[u8]) -> Option<IpUdpMeta> {
     if pkt.is_empty() {
@@ -659,5 +759,41 @@ mod tests {
                 assert!(parse_ip_udp(&udp[..47]).is_none());
             }
         }
+    }
+
+    #[test]
+    fn udp_payload_extract_and_response_packet_roundtrip_v4_and_v6() {
+        let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00";
+        let q_meta_v4 = IpUdpMeta {
+            is_ipv6: false,
+            src_ip: IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15)),
+            dst_ip: IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+            src_port: 54321,
+            dst_port: 53,
+        };
+        let pkt_v4 = build_udp_response_packet(&q_meta_v4, query).unwrap();
+        let (r_meta_v4, r_payload_v4) = extract_udp_payload(&pkt_v4).unwrap();
+        assert!(!r_meta_v4.is_ipv6);
+        assert_eq!(r_meta_v4.src_ip, q_meta_v4.dst_ip);
+        assert_eq!(r_meta_v4.dst_ip, q_meta_v4.src_ip);
+        assert_eq!(r_meta_v4.src_port, 53);
+        assert_eq!(r_meta_v4.dst_port, 54321);
+        assert_eq!(r_payload_v4, query);
+        // IPv4 header checksum validates to 0
+        assert_eq!(ones_complement_checksum(&pkt_v4[..20], 0), 0);
+
+        let q_meta_v6 = IpUdpMeta {
+            is_ipv6: true,
+            src_ip: IpAddr::V6("2001:db8::10".parse().unwrap()),
+            dst_ip: IpAddr::V6("2606:4700:4700::1111".parse().unwrap()),
+            src_port: 49999,
+            dst_port: 53,
+        };
+        let pkt_v6 = build_udp_response_packet(&q_meta_v6, query).unwrap();
+        let (r_meta_v6, r_payload_v6) = extract_udp_payload(&pkt_v6).unwrap();
+        assert!(r_meta_v6.is_ipv6);
+        assert_eq!(r_meta_v6.src_ip, q_meta_v6.dst_ip);
+        assert_eq!(r_meta_v6.dst_ip, q_meta_v6.src_ip);
+        assert_eq!(r_payload_v6, query);
     }
 }

@@ -99,7 +99,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "approute-app"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2616,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "pb-cli"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2634,7 +2634,7 @@ dependencies = [
 
 [[package]]
 name = "pb-core"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "pb-intercept"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2672,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "pb-procinfo"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2688,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "pb-proxy"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2705,12 +2705,13 @@ dependencies = [
 
 [[package]]
 name = "pb-relay"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
  "chrono",
  "dashmap",
+ "native-tls",
  "pb-core",
  "pb-procinfo",
  "pb-proxy",
@@ -2718,13 +2719,16 @@ dependencies = [
  "socket2 0.5.10",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-native-tls",
  "tracing",
+ "url",
  "uuid",
+ "windows 0.58.0",
 ]
 
 [[package]]
 name = "pb-service"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2756,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "pb-spike"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",

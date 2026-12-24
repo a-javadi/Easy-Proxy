@@ -9,12 +9,12 @@ pub mod rules;
 pub mod tracker;
 
 pub use config::{
-    clean_exe_path, normalize_exe_path, AppEntry, ChildRule, Config, ConfigError, DomainMode,
-    Ipv6Policy, NetworkAdapterInfo, NetworkAdapterKind, Proxy, ProxyKind, Settings, Target,
-    CONFIG_VERSION,
+    clean_exe_path, normalize_exe_path, AppEntry, ChildRule, Config, ConfigError, DnsKind,
+    DnsServer, DomainMode, Ipv6Policy, NetworkAdapterInfo, NetworkAdapterKind, Proxy, ProxyKind,
+    Settings, Target, CONFIG_VERSION, MAX_PROXY_CHAIN_HOPS,
 };
 pub use events::{
-    ConnEvent, ConnState, EngineStatus, Event, EventSink, ProxyHealth, ProxyHealthState,
+    ConnEvent, ConnState, DnsHealth, EngineStatus, Event, EventSink, ProxyHealth, ProxyHealthState,
     StatsSnapshot, UpdatePhase, UpdateProgress,
 };
 pub use flow::{ClientFlowKey, FlowEntry, FlowState, FlowTable, FlowTarget, RelayPeerKey};

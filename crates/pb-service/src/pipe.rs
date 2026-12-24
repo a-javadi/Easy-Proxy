@@ -94,7 +94,7 @@ mod win {
     use std::time::Duration;
 
     use dashmap::DashMap;
-    use pb_core::{AppChildGroup, Config, EngineStatus, Event, Proxy, ProxyHealth};
+    use pb_core::{AppChildGroup, Config, DnsHealth, EngineStatus, Event, Proxy, ProxyHealth};
     use thiserror::Error;
     use tokio::io::{AsyncWriteExt, BufReader};
     use tokio::net::windows::named_pipe::{
@@ -901,6 +901,27 @@ mod win {
             }
         }
 
+        pub async fn test_dns_server(
+            &self,
+            config: Config,
+            credentials: HashMap<String, String>,
+            id: Uuid,
+        ) -> Result<DnsHealth, ClientError> {
+            match self
+                .call(RpcMethod::TestDnsServer {
+                    config,
+                    credentials,
+                    id,
+                })
+                .await?
+            {
+                RpcValue::DnsHealth(h) => Ok(h),
+                _ => Err(ClientError::UnexpectedResponse {
+                    op: "test_dns_server",
+                }),
+            }
+        }
+
         pub async fn test_all_proxies(
             &self,
             config: Config,
@@ -1030,6 +1051,7 @@ mod win {
             RpcMethod::TestProxy { .. } => "test_proxy",
             RpcMethod::TestAllProxies { .. } => "test_all_proxies",
             RpcMethod::TestProxyDraft { .. } => "test_proxy_draft",
+            RpcMethod::TestDnsServer { .. } => "test_dns_server",
             RpcMethod::GetChildrenTree { .. } => "get_children_tree",
             RpcMethod::EnsureFirewallRule { .. } => "ensure_firewall_rule",
             RpcMethod::CheckForUpdate { .. } => "check_for_update",
