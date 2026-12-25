@@ -389,7 +389,15 @@
     "passphraseKeepHint": "برای حفظ رمز فعلی خالی بگذارید",
     "credNote": "رمز عبور فقط در Windows Credential Manager ذخیره می‌شود و هرگز در config.json نوشته نمی‌شود.",
     "configureBtn": "تنظیمات",
-    "viaPrefix": "از:"
+    "viaPrefix": "از:",
+    "clientsNodeTitle": "کلاینت‌های هات‌اسپات",
+    "clientsNodeSubtitle": "دستگاه‌های متصل (192.168.137.x)",
+    "proxyTargetLabel": "مسیریابی ترافیک TCP کلاینت‌ها از طریق",
+    "proxyTargetHint": "وقتی روی پراکسی/زنجیره/آداپتور باشد، ترافیک TCP دستگاه‌های متصل از طریق WinDivert NETWORK_FORWARD به Easy-Proxy هدایت می‌شود.",
+    "dnsLabel": "سرور DNS کلاینت‌ها",
+    "udpPolicyLabel": "سایر ترافیک UDP",
+    "udpBlock": "مسدود (حالت امن)",
+    "udpDirect": "عبور مستقیم"
   },
   "adapters": {
     "sectionTitle": "آداپتورهای شبکه سیستم",

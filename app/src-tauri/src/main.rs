@@ -184,6 +184,7 @@ fn main() {
             commands::get_hotspot_status,
             commands::save_hotspot_config,
             commands::set_hotspot_source_adapter,
+            commands::set_hotspot_proxy_target,
             commands::start_hotspot,
             commands::stop_hotspot,
             commands::list_network_adapters,

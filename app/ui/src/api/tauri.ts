@@ -231,6 +231,11 @@ export const api = {
     return invoke<Config>('set_hotspot_source_adapter', { adapterId });
   },
 
+  async setHotspotProxyTarget(target: Target): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('set_hotspot_proxy_target', { target });
+  },
+
   async startHotspot(config: HotspotConfig, passphrase?: string | null): Promise<HotspotStatus> {
     if (!isTauriRuntime()) {
       return {

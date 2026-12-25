@@ -62,6 +62,7 @@ const DEFAULT_RULE_NODE_ID = 'default:rule';
 const TARGET_DIRECT_NODE_ID = 'target:direct';
 const TARGET_BLOCK_NODE_ID = 'target:block';
 const HOTSPOT_NODE_ID = 'hotspot:ap';
+const HOTSPOT_CLIENTS_NODE_ID = 'hotspot:clients';
 
 function proxyNodeId(proxyId: string): string {
   return `target:proxy:${proxyId}`;
@@ -251,6 +252,13 @@ interface HotspotNodeData extends Record<string, unknown> {
   onOpenHotspot: () => void;
 }
 
+interface HotspotClientsNodeData extends Record<string, unknown> {
+  active: boolean;
+  clientCount: number;
+  uiDir: 'rtl' | 'ltr';
+  onOpenHotspot: () => void;
+}
+
 type AppFlowNode = Node<AppNodeData, 'appNode'>;
 type DefaultRuleFlowNode = Node<DefaultRuleNodeData, 'defaultRuleNode'>;
 type ProxyFlowNode = Node<ProxyNodeData, 'proxyNode'>;
@@ -258,6 +266,7 @@ type AdapterFlowNode = Node<AdapterNodeData, 'adapterNode'>;
 type SpecialFlowNode = Node<SpecialNodeData, 'specialNode'>;
 type DnsFlowNode = Node<DnsNodeData, 'dnsNode'>;
 type HotspotFlowNode = Node<HotspotNodeData, 'hotspotNode'>;
+type HotspotClientsFlowNode = Node<HotspotClientsNodeData, 'hotspotClientsNode'>;
 type RouteNode =
   | AppFlowNode
   | DefaultRuleFlowNode
@@ -265,7 +274,8 @@ type RouteNode =
   | AdapterFlowNode
   | SpecialFlowNode
   | DnsFlowNode
-  | HotspotFlowNode;
+  | HotspotFlowNode
+  | HotspotClientsFlowNode;
 
 function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
   const { t } = useTranslation();
@@ -870,6 +880,43 @@ function HotspotNodeCard({ data }: NodeProps<HotspotFlowNode>) {
   );
 }
 
+function HotspotClientsNodeCard({ data }: NodeProps<HotspotClientsFlowNode>) {
+  const { t } = useTranslation();
+  return (
+    <div
+      dir={data.uiDir}
+      onClick={data.onOpenHotspot}
+      className="relative w-[256px] cursor-pointer rounded-2xl border-2 border-dashed border-violet-300/90 bg-gradient-to-br from-violet-50/80 to-white px-3.5 py-2.5 shadow-sm transition hover:border-violet-400 hover:shadow-md dark:border-violet-800/80 dark:from-violet-950/35 dark:to-slate-900"
+    >
+      <div className="flex items-center gap-2.5">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+          <Radio className="h-4 w-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+              {t('hotspot.clientsNodeTitle')}
+            </span>
+            {data.active && (
+              <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                {data.clientCount}
+              </span>
+            )}
+          </div>
+          <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+            {t('hotspot.clientsNodeSubtitle')}
+          </div>
+        </div>
+      </div>
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!h-3.5 !w-3.5 !border-2 !border-white !bg-violet-600 dark:!border-slate-900"
+      />
+    </div>
+  );
+}
+
 const NODE_TYPES: NodeTypes = {
   appNode: AppNodeCard,
   defaultRuleNode: DefaultRuleNodeCard,
@@ -878,6 +925,7 @@ const NODE_TYPES: NodeTypes = {
   specialNode: SpecialNodeCard,
   dnsNode: DnsNodeCard,
   hotspotNode: HotspotNodeCard,
+  hotspotClientsNode: HotspotClientsNodeCard,
 };
 
 interface CanvasInnerProps {
@@ -912,6 +960,7 @@ function CanvasInner({
   const networkAdapters = useAppStore((s) => s.networkAdapters);
   const hotspotStatus = useAppStore((s) => s.hotspotStatus);
   const setHotspotSourceAdapter = useAppStore((s) => s.setHotspotSourceAdapter);
+  const setHotspotProxyTarget = useAppStore((s) => s.setHotspotProxyTarget);
   const loadingAdapters = useAppStore((s) => s.loadingAdapters);
   const proxyHealth = useAppStore((s) => s.proxyHealth);
   const testingProxyIds = useAppStore((s) => s.testingProxyIds);
@@ -1231,6 +1280,22 @@ function CanvasInner({
       dnsY += 96;
     }
 
+    // Hotspot Clients source node sits below DNS servers in Column 1 so users can wire
+    // Hotspot Clients -> Proxy A -> Proxy B -> Adapter (Phase 3).
+    const hotspotProxyTarget = config.hotspot?.proxy_target ?? { type: 'direct' as const };
+    nextNodes.push({
+      id: HOTSPOT_CLIENTS_NODE_ID,
+      type: 'hotspotClientsNode',
+      position: { x: 40, y: dnsY + (dnsList.length > 0 ? 12 : 28) },
+      draggable: false,
+      data: {
+        active: Boolean(hotspotStatus?.active),
+        clientCount: hotspotStatus?.client_count ?? 0,
+        uiDir,
+        onOpenHotspot,
+      },
+    });
+
     const running = status.state === 'running';
     const now = Date.now();
     const proxySet = new Set(config.proxies.map((p) => p.id));
@@ -1305,6 +1370,18 @@ function CanvasInner({
           height: 14,
         },
       });
+    }
+
+    if (hotspotProxyTarget.type !== 'proxy' || proxySet.has(hotspotProxyTarget.proxy_id)) {
+      nextEdges.push(
+        buildRouteEdge({
+          id: `edge:hotspot-clients:${targetToNodeId(hotspotProxyTarget)}`,
+          source: HOTSPOT_CLIENTS_NODE_ID,
+          target: hotspotProxyTarget,
+          running: running && Boolean(hotspotStatus?.active),
+          recentlyActive: false,
+        }),
+      );
     }
 
     if (config.hotspot?.source_adapter_id) {
@@ -1442,7 +1519,11 @@ function CanvasInner({
         }
         return false;
       }
-      if (conn.source === DEFAULT_RULE_NODE_ID || conn.source.startsWith('app:')) {
+      if (
+        conn.source === DEFAULT_RULE_NODE_ID ||
+        conn.source === HOTSPOT_CLIENTS_NODE_ID ||
+        conn.source.startsWith('app:')
+      ) {
         return nodeIdToTarget(conn.target) !== null;
       }
       return false;
@@ -1476,12 +1557,23 @@ function CanvasInner({
         void setDefaultTarget(target);
         return;
       }
+      if (conn.source === HOTSPOT_CLIENTS_NODE_ID) {
+        void setHotspotProxyTarget(target);
+        return;
+      }
       if (!conn.source.startsWith('app:')) return;
       const appId = conn.source.slice('app:'.length);
       // Connecting replaces the previous outgoing edge automatically.
       void setAppTarget(appId, target);
     },
-    [setAppTarget, setDefaultTarget, setHotspotSourceAdapter, setProxyAdapter, setProxyUpstream],
+    [
+      setAppTarget,
+      setDefaultTarget,
+      setHotspotProxyTarget,
+      setHotspotSourceAdapter,
+      setProxyAdapter,
+      setProxyUpstream,
+    ],
   );
 
   const handleEdgesDelete = useCallback(
@@ -1506,13 +1598,24 @@ function CanvasInner({
           void setDefaultTarget({ type: 'direct' });
           continue;
         }
+        if (edge.source === HOTSPOT_CLIENTS_NODE_ID) {
+          void setHotspotProxyTarget({ type: 'direct' });
+          continue;
+        }
         if (edge.source.startsWith('app:')) {
           const appId = edge.source.slice('app:'.length);
           void setAppTarget(appId, { type: 'direct' });
         }
       }
     },
-    [setAppTarget, setDefaultTarget, setHotspotSourceAdapter, setProxyAdapter, setProxyUpstream],
+    [
+      setAppTarget,
+      setDefaultTarget,
+      setHotspotProxyTarget,
+      setHotspotSourceAdapter,
+      setProxyAdapter,
+      setProxyUpstream,
+    ],
   );
 
   const handleNodeDragStop = useCallback<OnNodeDrag<RouteNode>>(

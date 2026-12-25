@@ -16,6 +16,7 @@ pub type WinHandle = isize;
 pub const INVALID_HANDLE_VALUE: WinHandle = -1;
 
 pub const WINDIVERT_LAYER_NETWORK: u32 = 0;
+pub const WINDIVERT_LAYER_NETWORK_FORWARD: u32 = 1;
 pub const WINDIVERT_LAYER_SOCKET: u32 = 3;
 
 pub const WINDIVERT_EVENT_SOCKET_CONNECT: u8 = 4;

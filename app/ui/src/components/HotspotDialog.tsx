@@ -6,8 +6,11 @@ import {
   isCommandError,
   type HotspotBand,
   type HotspotConfig,
+  type HotspotUdpPolicy,
+  type Target,
 } from '../types';
 import { Modal } from './Modal';
+import { TargetSelect } from './TargetSelect';
 
 interface HotspotDialogProps {
   open: boolean;
@@ -20,6 +23,7 @@ export function HotspotDialog({ open, onClose }: HotspotDialogProps) {
   const hotspotStatus = useAppStore((s) => s.hotspotStatus);
   const busyHotspot = useAppStore((s) => s.busyHotspot);
   const networkAdapters = useAppStore((s) => s.networkAdapters);
+  const proxyHealth = useAppStore((s) => s.proxyHealth);
   const saveHotspotConfig = useAppStore((s) => s.saveHotspotConfig);
   const startHotspot = useAppStore((s) => s.startHotspot);
   const stopHotspot = useAppStore((s) => s.stopHotspot);
@@ -29,6 +33,9 @@ export function HotspotDialog({ open, onClose }: HotspotDialogProps) {
   const [ssid, setSsid] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [band, setBand] = useState<HotspotBand>('auto');
+  const [proxyTarget, setProxyTarget] = useState<Target>({ type: 'direct' });
+  const [udpPolicy, setUdpPolicy] = useState<HotspotUdpPolicy>('block');
+  const [dnsServerId, setDnsServerId] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -40,6 +47,9 @@ export function HotspotDialog({ open, onClose }: HotspotDialogProps) {
     setSsid(hs?.ssid ?? hotspotStatus?.ssid ?? 'Easy-Proxy-AP');
     setPassphrase('');
     setBand(hs?.band ?? hotspotStatus?.band ?? 'auto');
+    setProxyTarget(hs?.proxy_target ?? { type: 'direct' });
+    setUdpPolicy(hs?.client_udp_policy ?? 'block');
+    setDnsServerId(hs?.dns_server_id ?? '');
     void refreshHotspotStatus();
   }, [open, config?.hotspot, hotspotStatus?.band, hotspotStatus?.source_adapter_id, hotspotStatus?.ssid, refreshHotspotStatus]);
 
@@ -49,9 +59,9 @@ export function HotspotDialog({ open, onClose }: HotspotDialogProps) {
     ssid: ssid.trim() || null,
     credential_key: config?.hotspot?.credential_key ?? null,
     band,
-    proxy_target: config?.hotspot?.proxy_target ?? { type: 'direct' },
-    client_udp_policy: config?.hotspot?.client_udp_policy ?? 'block',
-    dns_server_id: config?.hotspot?.dns_server_id ?? null,
+    proxy_target: proxyTarget,
+    client_udp_policy: udpPolicy,
+    dns_server_id: dnsServerId || null,
   });
 
   const formatErr = (err: unknown): string => {
@@ -235,6 +245,59 @@ export function HotspotDialog({ open, onClose }: HotspotDialogProps) {
           <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
             {t('hotspot.credNote')}
           </p>
+        </div>
+
+        {/* Phase 3: Proxied Hotspot routing */}
+        <div className="space-y-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+          <div>
+            <label className="mb-1 block font-medium text-slate-700 dark:text-slate-300">
+              {t('hotspot.proxyTargetLabel')}
+            </label>
+            <TargetSelect
+              ariaLabel={t('hotspot.proxyTargetLabel')}
+              value={proxyTarget}
+              proxies={config?.proxies ?? []}
+              proxyHealth={proxyHealth}
+              onChange={setProxyTarget}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-900 outline-none focus:border-violet-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              {t('hotspot.proxyTargetHint')}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-medium text-slate-700 dark:text-slate-300">
+                {t('hotspot.dnsLabel')}
+              </label>
+              <select
+                value={dnsServerId}
+                onChange={(e) => setDnsServerId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-900 outline-none focus:border-violet-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                <option value="">{t('dns.systemDns')}</option>
+                {(config?.dns_servers ?? []).map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} ({d.kind.toUpperCase()})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-slate-700 dark:text-slate-300">
+                {t('hotspot.udpPolicyLabel')}
+              </label>
+              <select
+                value={udpPolicy}
+                onChange={(e) => setUdpPolicy(e.target.value as HotspotUdpPolicy)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-900 outline-none focus:border-violet-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                <option value="block">{t('hotspot.udpBlock')}</option>
+                <option value="direct">{t('hotspot.udpDirect')}</option>
+              </select>
+            </div>
+          </div>
         </div>
 
         {errorMsg && (

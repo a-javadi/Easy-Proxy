@@ -8,6 +8,7 @@
 //! - Zero-copy fast path for untouched direct traffic batches
 //! - Dedicated OS-thread watchdog (Section 8.9) + firewall-suspect detector (Section 8.10)
 
+pub mod forward;
 pub mod watchdog;
 pub mod windivert_ffi;
 
@@ -30,6 +31,7 @@ use pb_core::{
 use pb_procinfo::{lookup_tcp_pid, ProcessMonitor};
 use tracing::{debug, info, warn};
 
+use crate::forward_policy::{rewrite_forward_relay_to_client, ForwardFlowTable};
 use crate::packet::{
     build_rst_from_syn, build_udp_response_packet, extract_udp_payload, packet_wire_len,
     parse_ip_tcp, parse_ip_udp, rewrite_client_to_relay, rewrite_relay_to_client, IpTcpMeta,
@@ -113,36 +115,39 @@ fn next_blocked_event_id() -> u64 {
     BLOCKED_EVENT_ID_BASE + seq
 }
 
-struct Shared {
-    wd_lib: Arc<WinDivertLib>,
-    net_handle: Arc<WinDivertHandle>,
+pub(super) struct Shared {
+    pub(super) wd_lib: Arc<WinDivertLib>,
+    pub(super) net_handle: Arc<WinDivertHandle>,
     sock_handle: Arc<WinDivertHandle>,
-    relay_port_v4: u16,
+    pub(super) relay_port_v4: u16,
     relay_port_v6: Option<u16>,
     decider: Arc<dyn Decider>,
-    flows: Arc<FlowTable>,
-    events: EventSink,
-    live_config: Arc<ArcSwap<Config>>,
+    pub(super) flows: Arc<FlowTable>,
+    pub(super) events: EventSink,
+    pub(super) live_config: Arc<ArcSwap<Config>>,
     tracker: Arc<ProcessTracker>,
     monitor: Option<Arc<ProcessMonitor>>,
     pid_map: DashMap<SocketPidKey, (u32, Instant)>,
     adapter_cache: Mutex<Option<(Instant, Vec<NetworkAdapterInfo>)>>,
-    dns_handler: Option<DnsPacketHandler>,
+    pub(super) dns_handler: Option<DnsPacketHandler>,
+    pub(super) forward_table: ForwardFlowTable,
     /// Stores the original client `(IfIdx, SubIfIdx)` per `flow.id` so reflected `Relay -> App`
     /// packets are always injected inbound on the exact interface owning `C_ip` (fixes Windows
     /// Strong Host Model drops on multi-homed machines or when a TUN VPN has an equal-metric route).
     flow_ifidx: DashMap<u64, (u32, u32)>,
     pending_syns: PendingSynQueue<WinDivertAddress>,
-    stop_flag: AtomicBool,
+    pub(super) stop_flag: AtomicBool,
     flows_redirected: AtomicU64,
     flows_established_seen: AtomicU64,
-    quic_dropped: AtomicU64,
+    pub(super) quic_dropped: AtomicU64,
 }
 
 struct WinDivertActiveHandle {
     shared: Arc<Shared>,
     wd_state: Arc<WatchdogState>,
     watchdog: Option<WatchdogHandle>,
+    forward_handle: Option<Arc<WinDivertHandle>>,
+    forward_thread: Option<JoinHandle<()>>,
     sock_thread: Option<JoinHandle<()>>,
     pending_thread: Option<JoinHandle<()>>,
     net_threads: Vec<JoinHandle<()>>,
@@ -151,11 +156,17 @@ struct WinDivertActiveHandle {
 impl WinDivertActiveHandle {
     fn shutdown_inner(&mut self) {
         self.shared.stop_flag.store(true, Ordering::Release);
+        if let Some(ref fwd) = self.forward_handle {
+            fwd.shutdown();
+        }
         self.shared.net_handle.shutdown();
         self.shared.sock_handle.shutdown();
 
         if let Some(wd) = self.watchdog.take() {
             wd.stop();
+        }
+        if let Some(t) = self.forward_thread.take() {
+            let _ = t.join();
         }
         if let Some(t) = self.sock_thread.take() {
             let _ = t.join();
@@ -171,6 +182,10 @@ impl WinDivertActiveHandle {
             self.net_threads.clear();
         }
 
+        if let Some(fwd) = self.forward_handle.take() {
+            fwd.close();
+        }
+        self.shared.forward_table.clear();
         self.shared.net_handle.close();
         self.shared.sock_handle.close();
     }
@@ -258,6 +273,7 @@ impl Interceptor for WinDivertInterceptor {
             pid_map: DashMap::new(),
             adapter_cache: Mutex::new(None),
             dns_handler: self.dns_handler.clone(),
+            forward_table: ForwardFlowTable::default(),
             flow_ifidx: DashMap::new(),
             pending_syns: PendingSynQueue::new(PENDING_SYN_CAP, PENDING_SYN_TIMEOUT),
             stop_flag: AtomicBool::new(false),
@@ -319,10 +335,18 @@ impl Interceptor for WinDivertInterceptor {
             net_threads.push(t);
         }
 
+        let (forward_handle, forward_thread) =
+            match forward::maybe_start_forward_worker(Arc::clone(&shared)) {
+                Some((h, t)) => (Some(h), Some(t)),
+                None => (None, None),
+            };
+
         Ok(Box::new(WinDivertActiveHandle {
             shared,
             wd_state,
             watchdog: Some(watchdog),
+            forward_handle,
+            forward_thread,
             sock_thread: Some(sock_thread),
             pending_thread: Some(pending_thread),
             net_threads,
@@ -710,6 +734,28 @@ fn process_outbound_packet(
         meta.src_port == shared.relay_port_v4
     };
     if relay_port_matches {
+        if !meta.is_ipv6 {
+            if let Some(fwd_entry) = shared
+                .forward_table
+                .lookup_relay(meta.dst_ip, meta.dst_port)
+            {
+                if rewrite_forward_relay_to_client(
+                    pkt,
+                    &meta,
+                    fwd_entry.orig_dst_ip,
+                    fwd_entry.orig_dst_port,
+                )
+                .is_some()
+                {
+                    addr.set_network(fwd_entry.if_idx, fwd_entry.sub_if_idx);
+                    addr.set_outbound(true);
+                    shared
+                        .flows_established_seen
+                        .fetch_add(1, Ordering::Relaxed);
+                    return PacketOutcome::SendModified;
+                }
+            }
+        }
         let r_key = RelayPeerKey {
             local_ip: meta.src_ip,
             peer_ip: meta.dst_ip,

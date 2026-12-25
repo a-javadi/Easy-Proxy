@@ -138,6 +138,7 @@ interface AppStore {
   refreshHotspotStatus: () => Promise<void>;
   saveHotspotConfig: (config: HotspotConfig, passphrase?: string | null) => Promise<void>;
   setHotspotSourceAdapter: (adapterId: string | null) => Promise<void>;
+  setHotspotProxyTarget: (target: Target) => Promise<void>;
   startHotspot: (config: HotspotConfig, passphrase?: string | null) => Promise<void>;
   stopHotspot: () => Promise<void>;
 
@@ -950,6 +951,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
   async setHotspotSourceAdapter(adapterId) {
     try {
       const config = normalizeConfig(await api.setHotspotSourceAdapter(adapterId));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+    }
+  },
+
+  async setHotspotProxyTarget(target) {
+    try {
+      const config = normalizeConfig(await api.setHotspotProxyTarget(target));
       set({ config, lastError: null });
     } catch (err) {
       set({ lastError: extractError(err) });

@@ -389,7 +389,15 @@
     "passphraseKeepHint": "Leave blank to keep saved passphrase",
     "credNote": "Stored securely in Windows Credential Manager and never written to config.json.",
     "configureBtn": "Configure",
-    "viaPrefix": "From:"
+    "viaPrefix": "From:",
+    "clientsNodeTitle": "Hotspot Clients",
+    "clientsNodeSubtitle": "Forwarded devices (192.168.137.x)",
+    "proxyTargetLabel": "Route client TCP traffic via",
+    "proxyTargetHint": "When set to a Proxy/Chain/Adapter, forwarded Hotspot TCP traffic is intercepted via WinDivert NETWORK_FORWARD and routed through Easy-Proxy.",
+    "dnsLabel": "Client DNS server",
+    "udpPolicyLabel": "Other UDP traffic",
+    "udpBlock": "Block (fail-closed)",
+    "udpDirect": "Allow direct"
   },
   "adapters": {
     "sectionTitle": "Network adapters",

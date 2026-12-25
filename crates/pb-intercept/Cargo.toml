@@ -10,6 +10,7 @@ anyhow.workspace = true
 arc-swap.workspace = true
 chrono.workspace = true
 dashmap.workspace = true
+ipnet.workspace = true
 pb-core = { path = "../pb-core" }
 pb-procinfo = { path = "../pb-procinfo" }
 thiserror.workspace = true

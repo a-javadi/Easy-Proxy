@@ -1684,6 +1684,21 @@ pub async fn set_hotspot_source_adapter(
 }
 
 #[tauri::command]
+pub async fn set_hotspot_proxy_target(
+    state: State<'_, Arc<AppState>>,
+    target: Target,
+) -> Result<Config, CommandError> {
+    let cfg = state
+        .update_config(|c| {
+            c.hotspot.proxy_target = target.clone();
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    Ok(cfg)
+}
+
+#[tauri::command]
 pub async fn start_hotspot(
     state: State<'_, Arc<AppState>>,
     mut config: pb_core::HotspotConfig,
