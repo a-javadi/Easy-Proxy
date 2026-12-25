@@ -428,8 +428,8 @@ function DefaultRuleNodeCard({ data }: NodeProps<DefaultRuleFlowNode>) {
           <Layers className="h-4.5 w-4.5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            <span className="text-sm font-semibold leading-tight text-slate-900 dark:text-slate-100">
               {t('canvas.defaultRuleTitle')}
             </span>
             <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
@@ -716,50 +716,50 @@ function SpecialNodeCard({ data }: NodeProps<SpecialFlowNode>) {
           isBlock ? '!bg-rose-600' : '!bg-sky-600'
         }`}
       />
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
-              isBlock
-                ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/60 dark:text-rose-300'
-                : 'bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300'
-            }`}
-          >
-            {isBlock ? <Ban className="h-4 w-4" /> : <Route className="h-4 w-4" />}
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                {isBlock ? t('canvas.blockTitle') : t('canvas.directTitle')}
+      <div className="flex items-start gap-2.5">
+        <div
+          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+            isBlock
+              ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/60 dark:text-rose-300'
+              : 'bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300'
+          }`}
+        >
+          {isBlock ? <Ban className="h-4 w-4" /> : <Route className="h-4 w-4" />}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-sm font-semibold leading-tight text-slate-900 dark:text-slate-100">
+              {isBlock ? t('canvas.blockTitle') : t('canvas.directTitle')}
+            </span>
+            {data.connectedCount > 0 && (
+              <span className="shrink-0 rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700">
+                {data.connectedCount}
               </span>
+            )}
+          </div>
+          {(!isBlock || data.isDefault) && (
+            <div className="mt-1 flex flex-wrap items-center gap-1">
               {!isBlock && (
                 <span className="shrink-0 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-950 dark:text-sky-300">
                   {t('canvas.directBadge')}
                 </span>
               )}
+              {data.isDefault && (
+                <span
+                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                    isBlock
+                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                      : 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                  }`}
+                >
+                  {t('canvas.defaultBadge')}
+                </span>
+              )}
             </div>
-            <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-              {isBlock ? t('canvas.blockSubtitle') : t('canvas.directSubtitle')}
-            </div>
+          )}
+          <div className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+            {isBlock ? t('canvas.blockSubtitle') : t('canvas.directSubtitle')}
           </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {data.isDefault && (
-            <span
-              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                isBlock
-                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
-                  : 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
-              }`}
-            >
-              {t('canvas.defaultBadge')}
-            </span>
-          )}
-          {data.connectedCount > 0 && (
-            <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700">
-              {data.connectedCount}
-            </span>
-          )}
         </div>
       </div>
     </div>
@@ -1659,6 +1659,17 @@ function CanvasInner({
     (config?.apps.length ?? 0) === 0 &&
     (config?.proxies.length ?? 0) === 0 &&
     (config?.settings.default_target.type ?? 'direct') === 'direct';
+
+  useEffect(() => {
+    if (!isEmpty || dismissedOnboarding) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDismissedOnboarding(true);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isEmpty, dismissedOnboarding]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">

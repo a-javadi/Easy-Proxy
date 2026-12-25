@@ -473,7 +473,16 @@ if (-not $profile) {{
     Emit-Status $null '' ''
     exit 0
 }}
-$mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($profile)
+try {{
+    $mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($profile)
+}} catch {{
+    $msg = $_.Exception.Message
+    if ($msg -match '0x80070426|has not been started') {{
+        Emit-Status $null '' ''
+        exit 0
+    }}
+    throw
+}}
 if ($mgr.TetheringOperationalState.ToString() -eq 'On') {{
     $res = Await-Op ($mgr.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
     if ($res.Status.ToString() -ne 'Success') {{
@@ -484,9 +493,24 @@ $srcGuid = if ($profile.NetworkAdapter) {{ "{{$($profile.NetworkAdapter.NetworkA
 Emit-Status $mgr $srcGuid ''
 "#
     );
-    let out = run_powershell(&script, &[])?;
-    serde_json::from_str::<HotspotStatus>(&out)
-        .map_err(|e| format!("failed to parse hotspot stop JSON: {e} (raw: {out})"))
+    match run_powershell(&script, &[]) {
+        Ok(out) => serde_json::from_str::<HotspotStatus>(&out)
+            .map_err(|e| format!("failed to parse hotspot stop JSON: {e} (raw: {out})")),
+        Err(err) if is_hotspot_service_not_running_error(&err) => Ok(HotspotStatus {
+            supported: false,
+            active: false,
+            ..HotspotStatus::default()
+        }),
+        Err(err) => Err(err),
+    }
+}
+
+/// Returns `true` when Windows reports that `icssvc` (Windows Mobile Hotspot Service)
+/// is not started (`ERROR_SERVICE_NOT_ACTIVE`, `0x80070426`), meaning the hotspot is already off.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_hotspot_service_not_running_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("0x80070426") || lower.contains("has not been started")
 }
 
 #[cfg(test)]
@@ -597,5 +621,16 @@ mod tests {
         assert!(validate_hotspot_passphrase(&"a".repeat(64)).is_err());
         assert!(validate_hotspot_passphrase("bad\npass123").is_err());
         assert!(validate_hotspot_passphrase("GoodPass123!").is_ok());
+    }
+
+    #[test]
+    fn recognizes_stopped_icssvc_error_as_already_off() {
+        assert!(is_hotspot_service_not_running_error(
+            "Exception from HRESULT: 0x80070426"
+        ));
+        assert!(is_hotspot_service_not_running_error(
+            "The service has not been started."
+        ));
+        assert!(!is_hotspot_service_not_running_error("Access denied"));
     }
 }

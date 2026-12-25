@@ -136,7 +136,7 @@ pub async fn test_proxy_chain(
                 ok: true,
                 latency_ms: Some(latency_ms),
                 error: None,
-                checked_at,
+                checked_at: Utc::now(),
             }
         }
         Ok(Err(err)) => ProxyHealth {
@@ -144,14 +144,14 @@ pub async fn test_proxy_chain(
             ok: false,
             latency_ms: None,
             error: Some(err.to_string()),
-            checked_at,
+            checked_at: Utc::now(),
         },
         Err(_) => ProxyHealth {
             state: ProxyHealthState::Down,
             ok: false,
             latency_ms: None,
             error: Some(format!("health check timed out after {total_timeout:?}")),
-            checked_at,
+            checked_at: Utc::now(),
         },
     }
 }
