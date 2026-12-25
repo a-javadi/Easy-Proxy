@@ -56,6 +56,9 @@ fn spawn_event_bridge(app: tauri::AppHandle, state: Arc<AppState>, tray: Arc<Tra
                                 "health": health,
                             }));
                         }
+                        Ok(Event::HotspotStatus(status)) => {
+                            let _ = app.emit("easy-proxy://hotspot-status", status);
+                        }
                         Ok(Event::UpdateProgress(progress)) => {
                             let _ = app.emit("easy-proxy://update-progress", progress);
                         }
@@ -178,6 +181,11 @@ fn main() {
             commands::set_app_dns,
             commands::set_adapter_dns,
             commands::test_dns_server,
+            commands::get_hotspot_status,
+            commands::save_hotspot_config,
+            commands::set_hotspot_source_adapter,
+            commands::start_hotspot,
+            commands::stop_hotspot,
             commands::list_network_adapters,
             commands::set_app_children,
             commands::get_app_children_tree,

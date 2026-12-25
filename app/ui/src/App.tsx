@@ -8,6 +8,7 @@ import { CanvasView } from './components/CanvasView';
 import { ConnectionsDrawer } from './components/ConnectionsDrawer';
 import { DeleteProxyDialog } from './components/DeleteProxyDialog';
 import { DnsDialog } from './components/DnsDialog';
+import { HotspotDialog } from './components/HotspotDialog';
 import { ListView } from './components/ListView';
 import { Modal } from './components/Modal';
 import { ProxyDialog } from './components/ProxyDialog';
@@ -31,6 +32,7 @@ export function App() {
   const [deletingProxy, setDeletingProxy] = useState<Proxy | null>(null);
   const [dnsDialogOpen, setDnsDialogOpen] = useState(false);
   const [editingDns, setEditingDns] = useState<DnsServer | null>(null);
+  const [hotspotDialogOpen, setHotspotDialogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
   const [childModalAppId, setChildModalAppId] = useState<string | null>(null);
@@ -112,6 +114,10 @@ export function App() {
     setDnsDialogOpen(true);
   }, []);
 
+  const handleOpenHotspot = useCallback(() => {
+    setHotspotDialogOpen(true);
+  }, []);
+
   if (!initialized) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
@@ -137,6 +143,7 @@ export function App() {
           onOpenChildren={handleOpenChildrenModal}
           onOpenAddDns={handleOpenAddDns}
           onEditDns={handleEditDns}
+          onOpenHotspot={handleOpenHotspot}
         />
       ) : (
         <ListView
@@ -148,6 +155,7 @@ export function App() {
           onDeleteProxy={handleDeleteProxy}
           onOpenAddDns={handleOpenAddDns}
           onEditDns={handleEditDns}
+          onOpenHotspot={handleOpenHotspot}
         />
       )}
 
@@ -176,6 +184,8 @@ export function App() {
           setEditingDns(null);
         }}
       />
+
+      <HotspotDialog open={hotspotDialogOpen} onClose={() => setHotspotDialogOpen(false)} />
 
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 

@@ -364,7 +364,9 @@ async fn run_engine(
                 Ok(Event::DnsHealth { id, health }) => {
                     info!(dns_id = %id, ok = health.ok, latency_ms = ?health.latency_ms, "DNS HEALTH");
                 }
-                Ok(Event::Stats(_)) | Ok(Event::UpdateProgress(_)) => {}
+                Ok(Event::Stats(_))
+                | Ok(Event::UpdateProgress(_))
+                | Ok(Event::HotspotStatus(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     warn!(dropped = n, "event logger lagged");
                 }

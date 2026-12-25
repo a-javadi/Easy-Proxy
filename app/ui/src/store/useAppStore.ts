@@ -16,6 +16,8 @@ import {
   type DnsHealth,
   type DnsServerInput,
   type EngineStatus,
+  type HotspotConfig,
+  type HotspotStatus,
   type NetworkAdapterInfo,
   type ProxyHealth,
   type ProxyInput,
@@ -65,6 +67,8 @@ interface AppStore {
   testingAllProxies: boolean;
   dnsHealth: Record<string, DnsHealth>;
   testingDnsIds: Record<string, boolean>;
+  hotspotStatus: HotspotStatus | null;
+  busyHotspot: boolean;
   stats: StatsSnapshot | null;
   recentConnections: ConnEvent[];
   connectionsPaused: boolean;
@@ -130,6 +134,12 @@ interface AppStore {
   setAppDns: (appId: string, dnsId: string | null) => Promise<void>;
   setAdapterDns: (adapterId: string, dnsId: string | null) => Promise<void>;
   testDnsServer: (id: string) => Promise<DnsHealth | null>;
+
+  refreshHotspotStatus: () => Promise<void>;
+  saveHotspotConfig: (config: HotspotConfig, passphrase?: string | null) => Promise<void>;
+  setHotspotSourceAdapter: (adapterId: string | null) => Promise<void>;
+  startHotspot: (config: HotspotConfig, passphrase?: string | null) => Promise<void>;
+  stopHotspot: () => Promise<void>;
 
   updateSettings: (partial: Partial<Settings>) => Promise<void>;
   setAutostartEnabled: (enabled: boolean) => Promise<void>;
@@ -262,6 +272,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   testingAllProxies: false,
   dnsHealth: {},
   testingDnsIds: {},
+  hotspotStatus: null,
+  busyHotspot: false,
   stats: null,
   recentConnections: [],
   connectionsPaused: false,
@@ -329,6 +341,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
     }
     void get().refreshChildTree();
+    void get().refreshHotspotStatus();
 
     const unsubscribe = await api.subscribeEvents({
       onEngineState: (status) => {
@@ -393,6 +406,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
         set((s) => ({
           proxyHealth: { ...s.proxyHealth, [id]: health },
         }));
+      },
+      onHotspotStatus: (hotspotStatus) => {
+        set({ hotspotStatus });
       },
       onWarning: (msg) => {
         const lower = msg.toLowerCase();
@@ -909,6 +925,72 @@ export const useAppStore = create<AppStore>((set, get) => ({
         delete next[id];
         return { testingDnsIds: next };
       });
+    }
+  },
+
+  async refreshHotspotStatus() {
+    try {
+      const hotspotStatus = await api.getHotspotStatus();
+      set({ hotspotStatus });
+    } catch {
+      // Leave current state intact if status query fails transiently.
+    }
+  },
+
+  async saveHotspotConfig(hsConfig, passphrase) {
+    try {
+      const config = normalizeConfig(await api.saveHotspotConfig(hsConfig, passphrase));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    }
+  },
+
+  async setHotspotSourceAdapter(adapterId) {
+    try {
+      const config = normalizeConfig(await api.setHotspotSourceAdapter(adapterId));
+      set({ config, lastError: null });
+    } catch (err) {
+      set({ lastError: extractError(err) });
+    }
+  },
+
+  async startHotspot(hsConfig, passphrase) {
+    set({ busyHotspot: true });
+    try {
+      const hotspotStatus = await api.startHotspot(hsConfig, passphrase);
+      set((s) => ({
+        hotspotStatus,
+        config: s.config
+          ? { ...s.config, hotspot: { ...hsConfig, enabled: true } }
+          : s.config,
+        lastError: null,
+      }));
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    } finally {
+      set({ busyHotspot: false });
+    }
+  },
+
+  async stopHotspot() {
+    set({ busyHotspot: true });
+    try {
+      const hotspotStatus = await api.stopHotspot();
+      set((s) => ({
+        hotspotStatus,
+        config: s.config && s.config.hotspot
+          ? { ...s.config, hotspot: { ...s.config.hotspot, enabled: false } }
+          : s.config,
+        lastError: null,
+      }));
+    } catch (err) {
+      set({ lastError: extractError(err) });
+      throw err;
+    } finally {
+      set({ busyHotspot: false });
     }
   },
 

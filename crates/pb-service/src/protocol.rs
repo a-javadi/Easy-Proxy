@@ -5,7 +5,10 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use pb_core::{AppChildGroup, Config, DnsHealth, EngineStatus, Event, Proxy, ProxyHealth};
+use pb_core::{
+    AppChildGroup, Config, DnsHealth, EngineStatus, Event, HotspotConfig, HotspotStatus, Proxy,
+    ProxyHealth,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
@@ -14,7 +17,7 @@ use uuid::Uuid;
 use crate::updater::{UpdateInfo, UpdateInstallResult};
 
 /// Wire protocol version spoken by `pb-service` and desktop clients.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Maximum serialized line-delimited frame size (4 MiB).
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -127,6 +130,12 @@ pub enum RpcMethod {
         credentials: HashMap<String, String>,
         id: Uuid,
     },
+    GetHotspotStatus,
+    StartHotspot {
+        config: Box<HotspotConfig>,
+        passphrase: Option<String>,
+    },
+    StopHotspot,
     GetChildrenTree {
         config: Config,
     },
@@ -217,6 +226,16 @@ impl fmt::Debug for RpcMethod {
                 .field("credentials_count", &credentials.len())
                 .field("credentials", &"<redacted>")
                 .finish(),
+            Self::GetHotspotStatus => f.write_str("GetHotspotStatus"),
+            Self::StartHotspot { config, passphrase } => f
+                .debug_struct("StartHotspot")
+                .field("source_adapter_id", &config.source_adapter_id)
+                .field("ssid", &config.ssid)
+                .field("band", &config.band)
+                .field("has_passphrase", &passphrase.is_some())
+                .field("passphrase", &"<redacted>")
+                .finish(),
+            Self::StopHotspot => f.write_str("StopHotspot"),
             Self::GetChildrenTree { config } => f
                 .debug_struct("GetChildrenTree")
                 .field("apps", &config.apps.len())
@@ -252,6 +271,7 @@ pub enum RpcValue {
     ProxyHealth(ProxyHealth),
     ProxyHealthMap(HashMap<Uuid, ProxyHealth>),
     DnsHealth(DnsHealth),
+    HotspotStatus(HotspotStatus),
     ChildrenTree(Vec<AppChildGroup>),
     UpdateInfo(UpdateInfo),
     UpdateInstall(UpdateInstallResult),
@@ -265,6 +285,7 @@ pub struct RpcResponse {
 }
 
 /// Line-delimited JSON frame carried over the Named Pipe.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "frame", content = "data", rename_all = "snake_case")]
 pub enum RpcFrame {

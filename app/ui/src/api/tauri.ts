@@ -11,6 +11,8 @@ import type {
   DnsHealth,
   DnsServerInput,
   EngineStatus,
+  HotspotConfig,
+  HotspotStatus,
   NetworkAdapterInfo,
   ParsedProxyInfo,
   ProcessEntry,
@@ -196,6 +198,76 @@ export const api = {
       };
     }
     return invoke<DnsHealth>('test_dns_server', { id });
+  },
+
+  async getHotspotStatus(): Promise<HotspotStatus> {
+    if (!isTauriRuntime()) {
+      return {
+        supported: true,
+        active: false,
+        ssid: 'Easy-Proxy-AP',
+        band: 'auto',
+        adapter_id: null,
+        adapter_name: null,
+        subnet_cidr: '192.168.137.0/24',
+        client_count: 0,
+        source_adapter_id: null,
+        error: null,
+      };
+    }
+    return invoke<HotspotStatus>('get_hotspot_status');
+  },
+
+  async saveHotspotConfig(config: HotspotConfig, passphrase?: string | null): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('save_hotspot_config', {
+      config,
+      passphrase: passphrase ?? null,
+    });
+  },
+
+  async setHotspotSourceAdapter(adapterId: string | null): Promise<Config> {
+    if (!isTauriRuntime()) return DEFAULT_PREVIEW_CONFIG;
+    return invoke<Config>('set_hotspot_source_adapter', { adapterId });
+  },
+
+  async startHotspot(config: HotspotConfig, passphrase?: string | null): Promise<HotspotStatus> {
+    if (!isTauriRuntime()) {
+      return {
+        supported: true,
+        active: true,
+        ssid: config.ssid ?? 'Easy-Proxy-AP',
+        band: config.band,
+        adapter_id: '{PREVIEW-AP-01}',
+        adapter_name: 'Local Area Connection* 10',
+        subnet_cidr: '192.168.137.0/24',
+        client_count: 0,
+        source_adapter_id: config.source_adapter_id ?? null,
+        error: null,
+      };
+    }
+    return invoke<HotspotStatus>('start_hotspot', {
+      config,
+      passphrase: passphrase ?? null,
+    });
+  },
+
+  async stopHotspot(): Promise<HotspotStatus> {
+    if (!isTauriRuntime()) {
+      return {
+        supported: true,
+        active: false,
+        ssid: 'Easy-Proxy-AP',
+        band: 'auto',
+        adapter_id: null,
+        adapter_name: null,
+        subnet_cidr: null,
+        client_count: 0,
+        source_adapter_id: null,
+        error: null,
+      };
+    }
+    return invoke<HotspotStatus>('stop_hotspot');
   },
 
   async getConfig(): Promise<Config> {
@@ -457,6 +529,7 @@ export const api = {
     onConnectionsBatch: (batch: ConnEvent[]) => void;
     onStats: (stats: StatsSnapshot) => void;
     onProxyHealth: (payload: { id: string; health: ProxyHealth }) => void;
+    onHotspotStatus?: (status: HotspotStatus) => void;
     onWarning: (message: string) => void;
     onServiceStatus?: (payload: {
       service_connected: boolean;
@@ -473,6 +546,9 @@ export const api = {
       listen<StatsSnapshot>('easy-proxy://stats', (e) => handlers.onStats(e.payload)),
       listen<{ id: string; health: ProxyHealth }>('easy-proxy://proxy-health', (e) =>
         handlers.onProxyHealth(e.payload),
+      ),
+      listen<HotspotStatus>('easy-proxy://hotspot-status', (e) =>
+        handlers.onHotspotStatus?.(e.payload),
       ),
       listen<string>('easy-proxy://warning', (e) => handlers.onWarning(e.payload)),
       listen<{ service_connected: boolean; service_mode: ServiceMode | null }>(

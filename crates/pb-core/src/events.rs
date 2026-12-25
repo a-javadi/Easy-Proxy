@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use crate::config::Target;
+use crate::config::{HotspotStatus, Target};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", content = "message", rename_all = "lowercase")]
@@ -118,6 +118,7 @@ pub enum Event {
     Stats(StatsSnapshot),
     ProxyHealth { id: Uuid, health: ProxyHealth },
     DnsHealth { id: Uuid, health: DnsHealth },
+    HotspotStatus(HotspotStatus),
     UpdateProgress(UpdateProgress),
     Warning(String),
 }

@@ -14,6 +14,11 @@ pub fn credential_key_for_proxy(proxy_id: Uuid) -> String {
     format!("proxy:{proxy_id}")
 }
 
+/// Stable Credential Manager key for the Windows Mobile Hotspot WPA2 passphrase.
+pub fn credential_key_for_hotspot() -> String {
+    "hotspot:passphrase".to_string()
+}
+
 /// Credential store backed by Windows Credential Manager (via `keyring`).
 #[derive(Default)]
 pub struct KeyringCredentials;

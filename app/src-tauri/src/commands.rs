@@ -23,7 +23,7 @@ use tauri_plugin_dialog::DialogExt;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::credentials::credential_key_for_proxy;
+use crate::credentials::{credential_key_for_hotspot, credential_key_for_proxy};
 use crate::state::AppState;
 
 /// Structured error returned to the frontend with a stable machine-readable code.
@@ -1130,6 +1130,9 @@ fn map_config_error(err: ConfigError) -> CommandError {
         | ConfigError::DnsBootstrapLoop { .. } => {
             CommandError::new("INVALID_DNS_CONFIG", err.to_string())
         }
+        ConfigError::InvalidHotspotConfig(_) => {
+            CommandError::new("INVALID_HOTSPOT_CONFIG", err.to_string())
+        }
         ConfigError::Parse(_) => CommandError::new("INVALID_CONFIG_FILE", err.to_string()),
         ConfigError::Read { .. } | ConfigError::Write { .. } => {
             CommandError::new("CONFIG_IMPORT_FAILED", err.to_string())
@@ -1618,6 +1621,131 @@ pub async fn test_dns_server(
     id: Uuid,
 ) -> Result<pb_core::DnsHealth, CommandError> {
     Ok(state.test_dns_server(id).await)
+}
+
+#[tauri::command]
+pub async fn get_hotspot_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<pb_core::HotspotStatus, CommandError> {
+    Ok(state.get_hotspot_status().await)
+}
+
+#[tauri::command]
+pub async fn save_hotspot_config(
+    state: State<'_, Arc<AppState>>,
+    mut config: pb_core::HotspotConfig,
+    passphrase: Option<String>,
+) -> Result<Config, CommandError> {
+    if let Some(ref pw) = passphrase {
+        if !pw.is_empty() {
+            pb_service::hotspot::validate_hotspot_passphrase(pw)
+                .map_err(|msg| CommandError::new("INVALID_HOTSPOT_CONFIG", msg))?;
+            let key = credential_key_for_hotspot();
+            state
+                .credentials
+                .set_password(&key, pw)
+                .map_err(|e| CommandError::new("CREDENTIAL_STORE_ERROR", e.to_string()))?;
+            config.credential_key = Some(key);
+        }
+    }
+    let cfg = state
+        .update_config(|c| {
+            let keep_key = config
+                .credential_key
+                .clone()
+                .or_else(|| c.hotspot.credential_key.clone());
+            c.hotspot = pb_core::HotspotConfig {
+                credential_key: keep_key,
+                ..config.clone()
+            };
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn set_hotspot_source_adapter(
+    state: State<'_, Arc<AppState>>,
+    adapter_id: Option<String>,
+) -> Result<Config, CommandError> {
+    let normalized = adapter_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cfg = state
+        .update_config(|c| {
+            c.hotspot.source_adapter_id = normalized.clone();
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn start_hotspot(
+    state: State<'_, Arc<AppState>>,
+    mut config: pb_core::HotspotConfig,
+    passphrase: Option<String>,
+) -> Result<pb_core::HotspotStatus, CommandError> {
+    let effective_pw = match passphrase {
+        Some(pw) if !pw.is_empty() => {
+            pb_service::hotspot::validate_hotspot_passphrase(&pw)
+                .map_err(|msg| CommandError::new("INVALID_HOTSPOT_CONFIG", msg))?;
+            let key = credential_key_for_hotspot();
+            state
+                .credentials
+                .set_password(&key, &pw)
+                .map_err(|e| CommandError::new("CREDENTIAL_STORE_ERROR", e.to_string()))?;
+            config.credential_key = Some(key);
+            Some(pw)
+        }
+        _ => {
+            let key = config
+                .credential_key
+                .clone()
+                .unwrap_or_else(credential_key_for_hotspot);
+            pb_relay::CredentialStore::get_password(state.credentials.as_ref(), &key)
+        }
+    };
+
+    let cfg_copy = config.clone();
+    state
+        .update_config(|c| {
+            c.hotspot = pb_core::HotspotConfig {
+                enabled: true,
+                credential_key: cfg_copy
+                    .credential_key
+                    .clone()
+                    .or_else(|| c.hotspot.credential_key.clone()),
+                ..cfg_copy.clone()
+            };
+            c.validate()?;
+            Ok(())
+        })
+        .await?;
+
+    state
+        .start_hotspot(config, effective_pw)
+        .await
+        .map_err(|msg| CommandError::new("HOTSPOT_ERROR", msg))
+}
+
+#[tauri::command]
+pub async fn stop_hotspot(
+    state: State<'_, Arc<AppState>>,
+) -> Result<pb_core::HotspotStatus, CommandError> {
+    let _ = state
+        .update_config(|c| {
+            c.hotspot.enabled = false;
+            Ok(())
+        })
+        .await;
+    state
+        .stop_hotspot()
+        .await
+        .map_err(|msg| CommandError::new("HOTSPOT_ERROR", msg))
 }
 
 #[cfg(test)]

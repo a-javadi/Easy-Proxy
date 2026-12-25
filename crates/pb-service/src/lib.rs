@@ -2,6 +2,7 @@
 
 pub mod credentials;
 pub mod dns_win;
+pub mod hotspot;
 pub mod logging;
 pub mod pipe;
 pub mod protocol;

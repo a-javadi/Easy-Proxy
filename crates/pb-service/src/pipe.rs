@@ -94,7 +94,10 @@ mod win {
     use std::time::Duration;
 
     use dashmap::DashMap;
-    use pb_core::{AppChildGroup, Config, DnsHealth, EngineStatus, Event, Proxy, ProxyHealth};
+    use pb_core::{
+        AppChildGroup, Config, DnsHealth, EngineStatus, Event, HotspotConfig, HotspotStatus, Proxy,
+        ProxyHealth,
+    };
     use thiserror::Error;
     use tokio::io::{AsyncWriteExt, BufReader};
     use tokio::net::windows::named_pipe::{
@@ -922,6 +925,47 @@ mod win {
             }
         }
 
+        pub async fn get_hotspot_status(&self) -> Result<HotspotStatus, ClientError> {
+            match self.call(RpcMethod::GetHotspotStatus).await? {
+                RpcValue::HotspotStatus(st) => Ok(st),
+                _ => Err(ClientError::UnexpectedResponse {
+                    op: "get_hotspot_status",
+                }),
+            }
+        }
+
+        pub async fn start_hotspot(
+            &self,
+            config: HotspotConfig,
+            passphrase: Option<String>,
+        ) -> Result<HotspotStatus, ClientError> {
+            match self
+                .call_with_timeout(
+                    RpcMethod::StartHotspot {
+                        config: Box::new(config),
+                        passphrase,
+                    },
+                    Duration::from_secs(45),
+                )
+                .await?
+            {
+                RpcValue::HotspotStatus(st) => Ok(st),
+                _ => Err(ClientError::UnexpectedResponse {
+                    op: "start_hotspot",
+                }),
+            }
+        }
+
+        pub async fn stop_hotspot(&self) -> Result<HotspotStatus, ClientError> {
+            match self
+                .call_with_timeout(RpcMethod::StopHotspot, Duration::from_secs(30))
+                .await?
+            {
+                RpcValue::HotspotStatus(st) => Ok(st),
+                _ => Err(ClientError::UnexpectedResponse { op: "stop_hotspot" }),
+            }
+        }
+
         pub async fn test_all_proxies(
             &self,
             config: Config,
@@ -1052,6 +1096,9 @@ mod win {
             RpcMethod::TestAllProxies { .. } => "test_all_proxies",
             RpcMethod::TestProxyDraft { .. } => "test_proxy_draft",
             RpcMethod::TestDnsServer { .. } => "test_dns_server",
+            RpcMethod::GetHotspotStatus => "get_hotspot_status",
+            RpcMethod::StartHotspot { .. } => "start_hotspot",
+            RpcMethod::StopHotspot => "stop_hotspot",
             RpcMethod::GetChildrenTree { .. } => "get_children_tree",
             RpcMethod::EnsureFirewallRule { .. } => "ensure_firewall_rule",
             RpcMethod::CheckForUpdate { .. } => "check_for_update",

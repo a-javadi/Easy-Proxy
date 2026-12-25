@@ -49,6 +49,8 @@ pub enum ConfigError {
     MissingDnsServer { context: String, dns_id: Uuid },
     #[error("DNS bootstrap loop: DNS server {dns_id} routes via proxy {proxy_id}, whose hostname relies on that same DNS server")]
     DnsBootstrapLoop { dns_id: Uuid, proxy_id: Uuid },
+    #[error("invalid hotspot configuration: {0}")]
+    InvalidHotspotConfig(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -64,6 +66,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub adapter_dns: BTreeMap<String, Uuid>,
     #[serde(default)]
+    pub hotspot: HotspotConfig,
+    #[serde(default)]
     pub settings: Settings,
 }
 
@@ -75,9 +79,70 @@ impl Default for Config {
             apps: Vec::new(),
             dns_servers: Vec::new(),
             adapter_dns: BTreeMap::new(),
+            hotspot: HotspotConfig::default(),
             settings: Settings::default(),
         }
     }
+}
+
+/// Preferred Wi-Fi radio band for Windows Mobile Hotspot.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HotspotBand {
+    #[default]
+    Auto,
+    Ghz24,
+    Ghz5,
+}
+
+/// Handling policy for non-DNS, non-QUIC UDP traffic from Hotspot clients (Phase 3).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HotspotUdpPolicy {
+    #[default]
+    Block,
+    Direct,
+}
+
+/// Persistent configuration for Windows Mobile Hotspot / Internet Connection Sharing (Phase 2 & 3).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotspotConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Windows network adapter GUID providing upstream internet to the hotspot (`Adapter -> Hotspot`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_adapter_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    /// Key in Windows Credential Manager for the WPA2 passphrase (never plaintext in `config.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_key: Option<String>,
+    #[serde(default)]
+    pub band: HotspotBand,
+    /// Route applied to forwarded hotspot client TCP traffic in Phase 3.
+    #[serde(default)]
+    pub proxy_target: Target,
+    /// Policy for non-DNS, non-QUIC UDP from hotspot clients in Phase 3.
+    #[serde(default)]
+    pub client_udp_policy: HotspotUdpPolicy,
+    /// Optional DNS server assigned to hotspot clients (Phase 3/4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_server_id: Option<Uuid>,
+}
+
+/// Live status snapshot reported by `EasyProxyService` for Windows Mobile Hotspot / ICS.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotspotStatus {
+    pub supported: bool,
+    pub active: bool,
+    pub ssid: Option<String>,
+    pub band: HotspotBand,
+    pub adapter_id: Option<String>,
+    pub adapter_name: Option<String>,
+    pub subnet_cidr: Option<String>,
+    pub client_count: u32,
+    pub source_adapter_id: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Transport protocol for a user-defined DNS server.
@@ -579,6 +644,22 @@ impl Config {
                 });
             }
         }
+        if let Some(ref ssid) = self.hotspot.ssid {
+            let trimmed = ssid.trim();
+            if trimmed.is_empty() || trimmed.len() > 32 {
+                return Err(ConfigError::InvalidHotspotConfig(
+                    "SSID must be between 1 and 32 bytes".into(),
+                ));
+            }
+        }
+        if let Some(dns_id) = self.hotspot.dns_server_id {
+            if !dns_ids.contains(&dns_id) {
+                return Err(ConfigError::MissingDnsServer {
+                    context: "hotspot.dns_server_id".into(),
+                    dns_id,
+                });
+            }
+        }
         Ok(())
     }
 
@@ -648,6 +729,7 @@ impl Config {
         for p in &mut self.proxies {
             p.credential_key = None;
         }
+        self.hotspot.credential_key = None;
     }
 }
 
@@ -1062,5 +1144,43 @@ mod tests {
             cfg.validate(),
             Err(ConfigError::InvalidDnsServer { .. })
         ));
+    }
+
+    #[test]
+    fn hotspot_config_defaults_validation_and_sanitization() {
+        // Legacy JSON without `hotspot` deserializes cleanly.
+        let legacy: Config = serde_json::from_str(r#"{"version":1}"#).unwrap();
+        assert!(!legacy.hotspot.enabled);
+        assert_eq!(legacy.hotspot.band, HotspotBand::Auto);
+        assert_eq!(legacy.hotspot.client_udp_policy, HotspotUdpPolicy::Block);
+
+        // SSID length validation.
+        let mut cfg = Config::default();
+        cfg.hotspot.ssid = Some("".into());
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::InvalidHotspotConfig(_))
+        ));
+        cfg.hotspot.ssid = Some("A".repeat(33));
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::InvalidHotspotConfig(_))
+        ));
+        cfg.hotspot.ssid = Some("EasyProxy-AP".into());
+        cfg.hotspot.credential_key = Some("hotspot:passphrase".into());
+        assert!(cfg.validate().is_ok());
+
+        // Dangling DNS server reference rejected.
+        cfg.hotspot.dns_server_id = Some(Uuid::new_v4());
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::MissingDnsServer { .. })
+        ));
+        cfg.hotspot.dns_server_id = None;
+
+        // Export strips hotspot credential_key too.
+        let exported = cfg.export_sanitized();
+        assert!(exported.hotspot.credential_key.is_none());
+        assert!(cfg.hotspot.credential_key.is_some());
     }
 }

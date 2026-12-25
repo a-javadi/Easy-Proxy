@@ -601,6 +601,66 @@ impl AppState {
         }
     }
 
+    pub async fn get_hotspot_status(&self) -> pb_core::HotspotStatus {
+        #[cfg(windows)]
+        if let Some((conn_id, client, _mode)) = self.active_pipe() {
+            match client.get_hotspot_status().await {
+                Ok(st) => return st,
+                Err(err) if is_disconnect_client_error(&err) => {
+                    self.handle_service_disconnected(conn_id);
+                }
+                Err(err) => {
+                    return pb_core::HotspotStatus {
+                        supported: false,
+                        active: false,
+                        error: Some(err.to_string()),
+                        ..pb_core::HotspotStatus::default()
+                    };
+                }
+            }
+        }
+        pb_core::HotspotStatus {
+            supported: false,
+            active: false,
+            error: Some("Privileged service is not running.".into()),
+            ..pb_core::HotspotStatus::default()
+        }
+    }
+
+    pub async fn start_hotspot(
+        &self,
+        config: pb_core::HotspotConfig,
+        passphrase: Option<String>,
+    ) -> Result<pb_core::HotspotStatus, String> {
+        #[cfg(windows)]
+        if let Some((conn_id, client, _mode)) = self.active_pipe() {
+            return match client.start_hotspot(config, passphrase).await {
+                Ok(st) => Ok(st),
+                Err(err) if is_disconnect_client_error(&err) => {
+                    self.handle_service_disconnected(conn_id);
+                    Err("Connection to privileged service was lost.".into())
+                }
+                Err(err) => Err(err.to_string()),
+            };
+        }
+        Err("Privileged service is required to start Mobile Hotspot.".into())
+    }
+
+    pub async fn stop_hotspot(&self) -> Result<pb_core::HotspotStatus, String> {
+        #[cfg(windows)]
+        if let Some((conn_id, client, _mode)) = self.active_pipe() {
+            return match client.stop_hotspot().await {
+                Ok(st) => Ok(st),
+                Err(err) if is_disconnect_client_error(&err) => {
+                    self.handle_service_disconnected(conn_id);
+                    Err("Connection to privileged service was lost.".into())
+                }
+                Err(err) => Err(err.to_string()),
+            };
+        }
+        Err("Privileged service is required to stop Mobile Hotspot.".into())
+    }
+
     async fn test_proxy_local(&self, cfg: &Config, id: Uuid) -> ProxyHealth {
         if !cfg.proxies.iter().any(|p| p.id == id) {
             return ProxyHealth {

@@ -35,6 +35,7 @@ import {
   Network,
   Pencil,
   Plus,
+  Radio,
   RefreshCw,
   Route,
   Search,
@@ -60,6 +61,7 @@ import { ProxyHealthBadge } from './ProxyHealthBadge';
 const DEFAULT_RULE_NODE_ID = 'default:rule';
 const TARGET_DIRECT_NODE_ID = 'target:direct';
 const TARGET_BLOCK_NODE_ID = 'target:block';
+const HOTSPOT_NODE_ID = 'hotspot:ap';
 
 function proxyNodeId(proxyId: string): string {
   return `target:proxy:${proxyId}`;
@@ -241,19 +243,29 @@ interface DnsNodeData extends Record<string, unknown> {
   onEdit: (dns: import('../types').DnsServer) => void;
 }
 
+interface HotspotNodeData extends Record<string, unknown> {
+  status: import('../types').HotspotStatus | null;
+  ssid: string;
+  sourceAdapterName: string | null;
+  uiDir: 'rtl' | 'ltr';
+  onOpenHotspot: () => void;
+}
+
 type AppFlowNode = Node<AppNodeData, 'appNode'>;
 type DefaultRuleFlowNode = Node<DefaultRuleNodeData, 'defaultRuleNode'>;
 type ProxyFlowNode = Node<ProxyNodeData, 'proxyNode'>;
 type AdapterFlowNode = Node<AdapterNodeData, 'adapterNode'>;
 type SpecialFlowNode = Node<SpecialNodeData, 'specialNode'>;
 type DnsFlowNode = Node<DnsNodeData, 'dnsNode'>;
+type HotspotFlowNode = Node<HotspotNodeData, 'hotspotNode'>;
 type RouteNode =
   | AppFlowNode
   | DefaultRuleFlowNode
   | ProxyFlowNode
   | AdapterFlowNode
   | SpecialFlowNode
-  | DnsFlowNode;
+  | DnsFlowNode
+  | HotspotFlowNode;
 
 function AppNodeCard({ data }: NodeProps<AppFlowNode>) {
   const { t } = useTranslation();
@@ -599,6 +611,12 @@ function AdapterNodeCard({ data }: NodeProps<AdapterFlowNode>) {
         position={Position.Left}
         className="!h-3.5 !w-3.5 !border-2 !border-white !bg-teal-600 dark:!border-slate-900"
       />
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="adapter-share-out"
+        className="!h-3 !w-3 !border-2 !border-white !bg-violet-600 dark:!border-slate-900"
+      />
 
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -775,6 +793,83 @@ function DnsNodeCard({ data }: NodeProps<DnsFlowNode>) {
   );
 }
 
+function HotspotNodeCard({ data }: NodeProps<HotspotFlowNode>) {
+  const { t } = useTranslation();
+  const { status, ssid, sourceAdapterName, uiDir, onOpenHotspot } = data;
+  const active = Boolean(status?.active);
+  const unsupported = status !== null && !status.supported;
+
+  return (
+    <div
+      dir={uiDir}
+      onClick={onOpenHotspot}
+      className={`relative w-[276px] cursor-pointer rounded-2xl border px-3.5 py-3 shadow-sm transition hover:shadow-md ${
+        active
+          ? 'border-emerald-300 bg-emerald-50/60 dark:border-emerald-800 dark:bg-emerald-950/25'
+          : unsupported
+            ? 'border-amber-200 bg-amber-50/40 dark:border-amber-900/60 dark:bg-slate-900/80'
+            : 'border-violet-200 bg-white hover:border-violet-400 dark:border-violet-900/70 dark:bg-slate-900'
+      }`}
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        id="hotspot-source-in"
+        className="!h-3.5 !w-3.5 !border-2 !border-white !bg-violet-600 dark:!border-slate-900"
+      />
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+              active
+                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300'
+                : 'bg-violet-50 text-violet-600 dark:bg-violet-950/70 dark:text-violet-300'
+            }`}
+          >
+            <Radio className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {t('hotspot.nodeTitle')}
+            </div>
+            <div dir="ltr" className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              {ssid}
+            </div>
+          </div>
+        </div>
+        <span
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+            active
+              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+              : unsupported
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+          }`}
+        >
+          <span className={`h-1.5 w-1.5 rounded-full ${active ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+          {active
+            ? t('hotspot.statusActive')
+            : unsupported
+              ? t('hotspot.statusUnsupported')
+              : t('hotspot.statusStopped')}
+        </span>
+      </div>
+      <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+        <span className="truncate">
+          {sourceAdapterName
+            ? `${t('hotspot.viaPrefix')} ${sourceAdapterName}`
+            : t('hotspot.sourceAdapterAuto')}
+        </span>
+        {active && (
+          <span className="shrink-0 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+            {status?.client_count ?? 0} · {status?.subnet_cidr ?? '192.168.137.0/24'}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const NODE_TYPES: NodeTypes = {
   appNode: AppNodeCard,
   defaultRuleNode: DefaultRuleNodeCard,
@@ -782,6 +877,7 @@ const NODE_TYPES: NodeTypes = {
   adapterNode: AdapterNodeCard,
   specialNode: SpecialNodeCard,
   dnsNode: DnsNodeCard,
+  hotspotNode: HotspotNodeCard,
 };
 
 interface CanvasInnerProps {
@@ -792,6 +888,7 @@ interface CanvasInnerProps {
   onOpenChildren: (appId: string) => void;
   onOpenAddDns: () => void;
   onEditDns: (dns: import('../types').DnsServer) => void;
+  onOpenHotspot: () => void;
 }
 
 function CanvasInner({
@@ -802,6 +899,7 @@ function CanvasInner({
   onOpenChildren,
   onOpenAddDns,
   onEditDns,
+  onOpenHotspot,
 }: CanvasInnerProps) {
   const { t, i18n } = useTranslation();
   const uiDir: 'rtl' | 'ltr' = i18n.language === 'fa' ? 'rtl' : 'ltr';
@@ -812,6 +910,8 @@ function CanvasInner({
   const iconCache = useAppStore((s) => s.iconCache);
   const childTreeByApp = useAppStore((s) => s.childTreeByApp);
   const networkAdapters = useAppStore((s) => s.networkAdapters);
+  const hotspotStatus = useAppStore((s) => s.hotspotStatus);
+  const setHotspotSourceAdapter = useAppStore((s) => s.setHotspotSourceAdapter);
   const loadingAdapters = useAppStore((s) => s.loadingAdapters);
   const proxyHealth = useAppStore((s) => s.proxyHealth);
   const testingProxyIds = useAppStore((s) => s.testingProxyIds);
@@ -1096,6 +1196,23 @@ function CanvasInner({
       adapterY += 124;
     }
 
+    // Mobile Hotspot AP node sits cleanly at the bottom of Column 3 (or right of adapters).
+    const hotspotSourceId = config.hotspot?.source_adapter_id ?? hotspotStatus?.source_adapter_id ?? null;
+    const hotspotSourceAdapter = hotspotSourceId ? adapterById.get(hotspotSourceId) : undefined;
+    nextNodes.push({
+      id: HOTSPOT_NODE_ID,
+      type: 'hotspotNode',
+      position: { x: adapterX + 340, y: 40 },
+      draggable: false,
+      data: {
+        status: hotspotStatus,
+        ssid: config.hotspot?.ssid ?? hotspotStatus?.ssid ?? 'Easy-Proxy-AP',
+        sourceAdapterName: hotspotSourceAdapter?.name ?? hotspotSourceId,
+        uiDir,
+        onOpenHotspot,
+      },
+    });
+
     // DNS servers sit cleanly below the app list in Column 1, wired via dotted cyan edges to route_via.
     const dnsList = config.dns_servers ?? [];
     let dnsY = 176 + filteredApps.length * 116 + (dnsList.length > 0 ? 40 : 0);
@@ -1190,6 +1307,30 @@ function CanvasInner({
       });
     }
 
+    if (config.hotspot?.source_adapter_id) {
+      nextEdges.push({
+        id: `edge:adapter-hotspot:${config.hotspot.source_adapter_id}`,
+        source: adapterNodeId(config.hotspot.source_adapter_id),
+        sourceHandle: 'adapter-share-out',
+        target: HOTSPOT_NODE_ID,
+        targetHandle: 'hotspot-source-in',
+        type: 'default',
+        deletable: true,
+        animated: Boolean(hotspotStatus?.active),
+        style: {
+          stroke: '#7c3aed',
+          strokeWidth: 2.25,
+          strokeDasharray: '6 4',
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#7c3aed',
+          width: 16,
+          height: 16,
+        },
+      });
+    }
+
     setNodes((prev) => {
       const prevById = new Map(prev.map((n) => [n.id, n]));
       return nextNodes.map((next) => {
@@ -1211,6 +1352,7 @@ function CanvasInner({
     iconCache,
     childTreeByApp,
     networkAdapters,
+    hotspotStatus,
     showOfflineAdapters,
     proxyHealth,
     testingProxyIds,
@@ -1228,6 +1370,7 @@ function CanvasInner({
     onEditProxy,
     onDeleteProxy,
     onEditDns,
+    onOpenHotspot,
     setNodes,
     setEdges,
   ]);
@@ -1277,6 +1420,9 @@ function CanvasInner({
   const isValidConnection = useCallback(
     (conn: Edge | Connection) => {
       if (!conn.source || !conn.target) return false;
+      if (conn.source.startsWith('target:adapter:') && conn.target === HOTSPOT_NODE_ID) {
+        return true;
+      }
       if (conn.source.startsWith('target:proxy:')) {
         if (conn.target.startsWith('target:adapter:')) return true;
         if (conn.target.startsWith('target:proxy:')) {
@@ -1307,6 +1453,11 @@ function CanvasInner({
   const handleConnect = useCallback(
     (conn: Connection) => {
       if (!conn.source || !conn.target) return;
+      if (conn.source.startsWith('target:adapter:') && conn.target === HOTSPOT_NODE_ID) {
+        const adapterId = conn.source.slice('target:adapter:'.length);
+        void setHotspotSourceAdapter(adapterId);
+        return;
+      }
       if (conn.source.startsWith('target:proxy:') && conn.target.startsWith('target:adapter:')) {
         const proxyId = conn.source.slice('target:proxy:'.length);
         const adapterId = conn.target.slice('target:adapter:'.length);
@@ -1330,12 +1481,16 @@ function CanvasInner({
       // Connecting replaces the previous outgoing edge automatically.
       void setAppTarget(appId, target);
     },
-    [setAppTarget, setDefaultTarget, setProxyAdapter, setProxyUpstream],
+    [setAppTarget, setDefaultTarget, setHotspotSourceAdapter, setProxyAdapter, setProxyUpstream],
   );
 
   const handleEdgesDelete = useCallback(
     (deleted: Edge[]) => {
       for (const edge of deleted) {
+        if (edge.source.startsWith('target:adapter:') && edge.target === HOTSPOT_NODE_ID) {
+          void setHotspotSourceAdapter(null);
+          continue;
+        }
         if (edge.source.startsWith('target:proxy:') && edge.target.startsWith('target:adapter:')) {
           const proxyId = edge.source.slice('target:proxy:'.length);
           void setProxyAdapter(proxyId, null);
@@ -1357,7 +1512,7 @@ function CanvasInner({
         }
       }
     },
-    [setAppTarget, setDefaultTarget, setProxyAdapter, setProxyUpstream],
+    [setAppTarget, setDefaultTarget, setHotspotSourceAdapter, setProxyAdapter, setProxyUpstream],
   );
 
   const handleNodeDragStop = useCallback<OnNodeDrag<RouteNode>>(

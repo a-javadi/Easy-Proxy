@@ -1,5 +1,31 @@
 export type ProxyKind = 'socks5' | 'http';
 export type DnsKind = 'udp' | 'tcp' | 'doh' | 'dot';
+export type HotspotBand = 'auto' | 'ghz24' | 'ghz5';
+export type HotspotUdpPolicy = 'block' | 'direct';
+
+export interface HotspotConfig {
+  enabled: boolean;
+  source_adapter_id?: string | null;
+  ssid?: string | null;
+  credential_key?: string | null;
+  band: HotspotBand;
+  proxy_target: Target;
+  client_udp_policy: HotspotUdpPolicy;
+  dns_server_id?: string | null;
+}
+
+export interface HotspotStatus {
+  supported: boolean;
+  active: boolean;
+  ssid: string | null;
+  band: HotspotBand;
+  adapter_id: string | null;
+  adapter_name: string | null;
+  subnet_cidr: string | null;
+  client_count: number;
+  source_adapter_id: string | null;
+  error: string | null;
+}
 
 export interface DnsServer {
   id: string;
@@ -131,6 +157,7 @@ export interface Config {
   apps: AppEntry[];
   dns_servers?: DnsServer[];
   adapter_dns?: Record<string, string>;
+  hotspot?: HotspotConfig;
   settings: Settings;
 }
 

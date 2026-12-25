@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::credentials::{scrub_credentials_map, scrub_string, ServiceCredentials};
 use crate::dns_win::{DnsAdapterManager, DnsRestoreState};
+use crate::hotspot::{HotspotManager, HotspotRestoreState};
 use crate::protocol::{RpcError, RpcMethod, RpcValue, ServiceInfo, ServiceMode, PROTOCOL_VERSION};
 
 const PROXY_HEALTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -49,6 +50,7 @@ pub struct ServiceRuntime {
     proxy_health: Arc<DashMap<Uuid, ProxyHealth>>,
     loop_guard_task: AsyncMutex<Option<JoinHandle<()>>>,
     dns_manager: AsyncMutex<DnsAdapterManager>,
+    hotspot_manager: AsyncMutex<HotspotManager>,
     op_lock: AsyncMutex<()>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -170,8 +172,10 @@ impl ServiceRuntime {
         let (shutdown_tx, _) = watch::channel(false);
 
         let mut dns_manager = DnsAdapterManager::new(DnsRestoreState::default_path());
+        let mut hotspot_manager = HotspotManager::new(HotspotRestoreState::default_path());
         if service_mode != ServiceMode::Standalone {
             dns_manager.recover_stale(&events);
+            hotspot_manager.recover_stale(&events);
         }
 
         let runtime = Self {
@@ -188,6 +192,7 @@ impl ServiceRuntime {
             proxy_health: Arc::new(DashMap::new()),
             loop_guard_task: AsyncMutex::new(None),
             dns_manager: AsyncMutex::new(dns_manager),
+            hotspot_manager: AsyncMutex::new(hotspot_manager),
             op_lock: AsyncMutex::new(()),
             shutdown_tx,
         };
@@ -465,6 +470,35 @@ impl ServiceRuntime {
                 creds.clear();
                 Ok(RpcValue::DnsHealth(health))
             }
+            RpcMethod::GetHotspotStatus => {
+                let st = self.hotspot_manager.lock().await.status();
+                Ok(RpcValue::HotspotStatus(st))
+            }
+            RpcMethod::StartHotspot {
+                config,
+                mut passphrase,
+            } => {
+                let pw_opt = passphrase.take();
+                let res = self.hotspot_manager.lock().await.start(
+                    config.as_ref(),
+                    pw_opt.as_deref(),
+                    &self.events,
+                );
+                if let Some(mut pw) = pw_opt {
+                    scrub_string(&mut pw);
+                }
+                match res {
+                    Ok(st) => Ok(RpcValue::HotspotStatus(st)),
+                    Err(msg) => Err(RpcError::new("HOTSPOT_ERROR", msg)),
+                }
+            }
+            RpcMethod::StopHotspot => {
+                let res = self.hotspot_manager.lock().await.stop(&self.events);
+                match res {
+                    Ok(st) => Ok(RpcValue::HotspotStatus(st)),
+                    Err(msg) => Err(RpcError::new("HOTSPOT_ERROR", msg)),
+                }
+            }
             RpcMethod::GetChildrenTree { config } => {
                 config.validate().map_err(map_config_error)?;
                 Ok(RpcValue::ChildrenTree(
@@ -568,6 +602,9 @@ impl ServiceRuntime {
         self.stop_engine_locked().await?;
         if let Ok(mut dm) = self.dns_manager.try_lock() {
             dm.restore_all(&self.events);
+        }
+        if let Ok(mut hm) = self.hotspot_manager.try_lock() {
+            hm.restore_if_started(&self.events);
         }
         self.credentials.clear();
         self.request_shutdown_signal();
@@ -734,6 +771,9 @@ impl Drop for ServiceRuntime {
         if let Ok(mut dm) = self.dns_manager.try_lock() {
             dm.restore_all(&self.events);
         }
+        if let Ok(mut hm) = self.hotspot_manager.try_lock() {
+            hm.restore_if_started(&self.events);
+        }
         self.credentials.clear();
     }
 }
@@ -899,6 +939,9 @@ fn map_config_error(err: ConfigError) -> RpcError {
         | ConfigError::MissingDnsServer { .. }
         | ConfigError::DnsBootstrapLoop { .. } => {
             RpcError::new("INVALID_DNS_CONFIG", err.to_string())
+        }
+        ConfigError::InvalidHotspotConfig(_) => {
+            RpcError::new("INVALID_HOTSPOT_CONFIG", err.to_string())
         }
         ConfigError::Parse(_) => RpcError::new("INVALID_CONFIG_FILE", err.to_string()),
         ConfigError::Read { .. } | ConfigError::Write { .. } => {
